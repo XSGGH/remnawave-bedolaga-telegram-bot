@@ -1,0 +1,60 @@
+{
+  "app/database/crud/tariff.py": [
+    {
+      "old": "    tariff_id: int,\n    *,\n    with_promo_groups: bool = True,\n) -> Tariff | None:\n    \"\"\"Получает тариф по ID.\"\"\"\n    query = select(Tariff).where(Tariff.id == tariff_id)\n",
+      "new": "    tariff_id: int,\n    *,\n    with_promo_groups: bool = True,\n    user_id: int | None = None,\n) -> Tariff | None:\n    \"\"\"Получает тариф по ID.\"\"\"\n    query = select(Tariff).where(Tariff.id == tariff_id)\n",
+      "count": 1
+    },
+    {
+      "old": "        query = query.options(selectinload(Tariff.allowed_promo_groups))\n\n    result = await db.execute(query)\n    return result.scalars().first()\n\n\nasync def count_tariffs(db: AsyncSession, *, include_inactive: bool = False) -> int:\n",
+      "new": "        query = query.options(selectinload(Tariff.allowed_promo_groups))\n\n    result = await db.execute(query)\n    tariff = result.scalars().first()\n    if tariff and user_id is not None and getattr(tariff, 'panel_tag', None) == 'XSG_QUAZAR':\n        from app.services.snow_event import clock\n        from app.services.snow_quazar import for_user\n\n        return await for_user(db, tariff, user_id, clock())\n    return tariff\n\n\nasync def count_tariffs(db: AsyncSession, *, include_inactive: bool = False) -> int:\n",
+      "count": 1
+    },
+    {
+      "old": "async def get_tariffs_for_user(\n    db: AsyncSession,\n    promo_group_id: int | None = None,\n) -> list[Tariff]:\n    \"\"\"\n    Получает тарифы, доступные для пользователя с учетом его промогруппы.\n",
+      "new": "async def get_tariffs_for_user(\n    db: AsyncSession,\n    promo_group_id: int | None = None,\n    *,\n    user_id: int | None = None,\n) -> list[Tariff]:\n    \"\"\"\n    Получает тарифы, доступные для пользователя с учетом его промогруппы.\n",
+      "count": 1
+    },
+    {
+      "old": "                available_tariffs.append(tariff)\n        # else: пользователь без промогруппы, а у тарифа есть ограничения - пропускаем\n\n    return available_tariffs\n\n\n",
+      "new": "                available_tariffs.append(tariff)\n        # else: пользователь без промогруппы, а у тарифа есть ограничения - пропускаем\n\n    if user_id is not None:\n        from app.services.snow_event import clock\n        from app.services.snow_quazar import allowed, for_user\n\n        now = clock()\n        if await allowed(db, user_id, now):\n            exclusive = (\n                await db.execute(\n                    select(Tariff)\n                    .where(Tariff.panel_tag == 'XSG_QUAZAR')\n                    .options(selectinload(Tariff.allowed_promo_groups))\n                )\n            ).scalar_one_or_none()\n            if exclusive:\n                available_tariffs.append(await for_user(db, exclusive, user_id, now))\n    return available_tariffs\n\n\n",
+      "count": 1
+    }
+  ],
+  "app/services/pricing_engine.py": [
+    {
+      "old": "\n        Для всех типов переключений скидки (group + offer) применяются stacked.\n        \"\"\"\n        current_is_daily = getattr(current_tariff, 'is_daily', False) if current_tariff else False\n        new_is_daily = getattr(new_tariff, 'is_daily', False)\n\n",
+      "new": "\n        Для всех типов переключений скидки (group + offer) применяются stacked.\n        \"\"\"\n        if getattr(new_tariff, 'panel_tag', None) == 'XSG_QUAZAR':\n            user = None\n        current_is_daily = getattr(current_tariff, 'is_daily', False) if current_tariff else False\n        new_is_daily = getattr(new_tariff, 'is_daily', False)\n\n",
+      "count": 1
+    },
+    {
+      "old": "        Promo-offer discount applied on the discounted subtotal.\n        Device cost is monthly × months_in_period.\n        \"\"\"\n        months = calculate_months_from_days(period_days)\n\n        # --- Base price ---\n",
+      "new": "        Promo-offer discount applied on the discounted subtotal.\n        Device cost is monthly × months_in_period.\n        \"\"\"\n        if getattr(tariff, 'panel_tag', None) == 'XSG_QUAZAR':\n            if period_days != 30 or device_limit != 5 or custom_traffic_gb is not None:\n                raise ValueError('Квазар: 30 дней, 5 устройств, фиксированные параметры')\n            return RenewalPricing(\n                base_price=18000,\n                servers_price=0,\n                traffic_price=0,\n                devices_price=0,\n                promo_group_discount=0,\n                promo_offer_discount=0,\n                final_total=18000,\n                period_days=30,\n                is_tariff_mode=True,\n                breakdown={\n                    'tariff_id': tariff.id,\n                    'extra_devices': 0,\n                    'group_discount_pct': {'period': 0, 'devices': 0},\n                    'offer_discount_pct': 0,\n                    'months_in_period': 1,\n                },\n            )\n        months = calculate_months_from_days(period_days)\n\n        # --- Base price ---\n",
+      "count": 1
+    }
+  ],
+  "app/cabinet/routes/subscription_modules/purchase.py": [
+    {
+      "old": "    if promo_group is None and user:\n        # Fallback to legacy promo_group attribute\n        promo_group = getattr(user, 'promo_group', None)\n    promo_group_name = promo_group.name if promo_group else None\n\n    # Вычисляем доп. устройства для текущего тарифа (при продлении)\n",
+      "new": "    if promo_group is None and user:\n        # Fallback to legacy promo_group attribute\n        promo_group = getattr(user, 'promo_group', None)\n    if getattr(tariff, 'panel_tag', None) == 'XSG_QUAZAR':\n        promo_group = None\n    promo_group_name = promo_group.name if promo_group else None\n\n    # Вычисляем доп. устройства для текущего тарифа (при продлении)\n",
+      "count": 1
+    },
+    {
+      "old": "                # Fallback to legacy promo_group attribute\n                promo_group = getattr(user, 'promo_group', None)\n            promo_group_id = promo_group.id if promo_group else None\n            tariffs = await get_tariffs_for_user(db, promo_group_id)\n\n            if settings.is_multi_tariff_enabled():\n                from app.database.crud.subscription import get_active_subscriptions_by_user_id\n",
+      "new": "                # Fallback to legacy promo_group attribute\n                promo_group = getattr(user, 'promo_group', None)\n            promo_group_id = promo_group.id if promo_group else None\n            tariffs = await get_tariffs_for_user(db, promo_group_id, user_id=user.id)\n\n            if settings.is_multi_tariff_enabled():\n                from app.database.crud.subscription import get_active_subscriptions_by_user_id\n",
+      "count": 1
+    },
+    {
+      "old": "            )\n\n        # Get tariff\n        tariff = await get_tariff_by_id(db, request.tariff_id)\n        if not tariff or not tariff.is_active:\n            raise HTTPException(\n                status_code=status.HTTP_404_NOT_FOUND,\n",
+      "new": "            )\n\n        # Get tariff\n        tariff = await get_tariff_by_id(db, request.tariff_id, user_id=user.id)\n        if not tariff or not tariff.is_active:\n            raise HTTPException(\n                status_code=status.HTTP_404_NOT_FOUND,\n",
+      "count": 1
+    }
+  ],
+  "app/cabinet/routes/subscription_modules/tariff_switch.py": [
+    {
+      "old": "        )\n\n    current_tariff = await get_tariff_by_id(db, subscription.tariff_id)\n    new_tariff = await get_tariff_by_id(db, request.tariff_id)\n\n    if not new_tariff or not new_tariff.is_active:\n        raise HTTPException(\n",
+      "new": "        )\n\n    current_tariff = await get_tariff_by_id(db, subscription.tariff_id)\n    new_tariff = await get_tariff_by_id(db, request.tariff_id, user_id=user.id)\n\n    if not new_tariff or not new_tariff.is_active:\n        raise HTTPException(\n",
+      "count": 2
+    }
+  ]
+}

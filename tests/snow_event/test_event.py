@@ -72,7 +72,7 @@ async def test_inactive_cannot_mutate_anything(env, subscription):
         {'action': 'start'},
         {'action': 'hit'},
         {'action': 'finish'},
-        {'action': 'purchase', 'reward_id': 'badge', 'request_id': 'request-never-allowed'},
+        {'action': 'purchase', 'reward_id': 'gift_20', 'request_id': 'request-never-allowed'},
     ]:
         response = await env.client.post(path + '/actions', json=body)
         assert response.status_code == 403
@@ -85,7 +85,7 @@ async def test_dates_deny_games_and_shop(env, date):
     path = await preview(env, date=date)
     for action in ['checkin', 'start', 'finish', 'purchase']:
         response = await env.client.post(
-            path + '/actions', json={'action': action, 'reward_id': 'badge', 'request_id': 'some-request-identifier'}
+            path + '/actions', json={'action': action, 'reward_id': 'gift_20', 'request_id': 'some-request-identifier'}
         )
         assert response.status_code == 403
 
@@ -116,14 +116,14 @@ async def test_concurrent_claim_and_redemption_are_once(env):
     assert all(r.status_code in (200, 409) for r in results)
     assert (await env.client.get(path)).json()['progress']['balance'] == 5
     await env.client.patch(
-        path, json={'date': '2026-12-15T12:00:00+03:00', 'subscription': 'active', 'balance_delta': 130}
+        path, json={'date': '2026-12-15T12:00:00+03:00', 'subscription': 'active', 'balance_delta': 45}
     )
-    body = {'action': 'purchase', 'reward_id': 'day', 'request_id': 'purchase-one-request', 'subscription_id': 123456}
+    body = {'action': 'purchase', 'reward_id': 'gift_45', 'request_id': 'purchase-one-request', 'subscription_id': 0, 'option':'hours'}
     results = await asyncio.gather(*(env.client.post(path + '/actions', json=body) for _ in range(8)))
     assert all(r.status_code in (200, 409) for r in results)
     state = (await env.client.get(path)).json()
     assert state['progress']['balance'] == 5
-    assert state['progress']['earned'] == 135
+    assert state['progress']['earned'] == 50
     assert len(state['progress']['receipts']) == 1
     assert state['progress']['receipts'][0]['test'] is True
     assert (
@@ -135,7 +135,7 @@ async def test_concurrent_claim_and_redemption_are_once(env):
 
 @pytest.mark.asyncio
 async def test_game_server_timing_replay_and_no_fake_score(env, monkeypatch):
-    path = await preview(env)
+    path = await preview(env,'2026-12-01')
     wall = datetime.fromisoformat('2026-11-27T12:00:00+03:00')
     monkeypatch.setattr(service, 'clock', lambda: wall)
     response = await env.client.post(path + '/actions', json={'action': 'start'})
@@ -148,7 +148,7 @@ async def test_game_server_timing_replay_and_no_fake_score(env, monkeypatch):
         await env.client.post(
             path + '/actions', json={'action': 'hit', 'attempt_id': game['id'], 'target_id': game['targets'][0]['id']}
         )
-    ).status_code == 409
+    ).json()['result']['correct'] is False
     base = wall
     for target in game['targets'][:7]:
         wall = base + timedelta(seconds=target['at'] + 0.2)
@@ -157,9 +157,9 @@ async def test_game_server_timing_replay_and_no_fake_score(env, monkeypatch):
         assert (await env.client.post(path + '/actions', json=body)).json()['result']['caught'] <= 7
     wall = base + timedelta(seconds=21)
     body = {'action': 'finish', 'attempt_id': game['id']}
-    assert (await env.client.post(path + '/actions', json=body)).json()['result']['earned'] == 10
+    assert (await env.client.post(path + '/actions', json=body)).json()['result']['earned'] == 15
     assert (await env.client.post(path + '/actions', json=body)).json()['result']['earned'] == 0
-    assert (await env.client.get(path)).json()['progress']['earned'] == 10
+    assert (await env.client.get(path)).json()['progress']['earned'] == 15
 
 
 @pytest.mark.asyncio
@@ -175,19 +175,19 @@ async def test_month_maximum_weekly_rewards_and_january_shop(env, monkeypatch):
                 'day': ctx.day,
                 'started': service.clock().timestamp() - 20,
                 'hits': ['1', '2', '3', '4', '5', '6', '7'],
-                'targets': [],
+                'targets': [], 'kind':'catch', 'required':7,
             }
             await ctx.save()
         response = await env.client.post(path + '/actions', json={'action': 'finish', 'attempt_id': 'verified-attempt'})
         assert response.status_code == 200, response.text
     state = (await env.client.get(path)).json()
-    assert state['progress']['earned'] == 545
+    assert state['progress']['earned'] == 720
     assert state['progress']['weeks'] == [0, 1, 2, 3]
     await env.client.patch(path, json={'date': '2027-01-01T12:00:00+03:00', 'subscription': 'active'})
     assert (await env.client.post(path + '/actions', json={'action': 'checkin'})).status_code == 403
     assert (
         await env.client.post(
-            path + '/actions', json={'action': 'purchase', 'reward_id': 'badge', 'request_id': 'january-shop-request'}
+            path + '/actions', json={'action': 'purchase', 'reward_id': 'gift_20', 'request_id': 'january-shop-request', 'option':'hours', 'subscription_id':0}
         )
     ).status_code == 200
 
@@ -234,7 +234,7 @@ async def test_real_reward_grant_atomic_failure_and_once(env, monkeypatch):
     async with env.sessions() as db:
         ctx = await service.context(db, SimpleNamespace(id=1))
         with pytest.raises(RuntimeError):
-            await ctx.purchase('day', 'failed-request-identifier', 42)
+            await ctx.purchase('gift_45', 'failed-request-identifier', 42,'hours')
         await db.rollback()
     assert (await env.client.get('/cabinet/snow-event')).json()['progress']['balance'] == 545
     grant = AsyncMock()
@@ -244,14 +244,14 @@ async def test_real_reward_grant_atomic_failure_and_once(env, monkeypatch):
             '/cabinet/snow-event/actions',
             json={
                 'action': 'purchase',
-                'reward_id': 'day',
-                'request_id': 'successful-request-id',
+                'reward_id': 'gift_45',
+                'request_id': 'successful-request-id', 'option':'hours',
                 'subscription_id': 42,
             },
         )
         assert response.status_code == 200
     assert grant.await_count == 1
-    assert (await env.client.get('/cabinet/snow-event')).json()['progress']['balance'] == 415
+    assert (await env.client.get('/cabinet/snow-event')).json()['progress']['balance'] == 500
 
 
 @pytest.mark.asyncio
@@ -327,10 +327,10 @@ async def test_real_adapter_traffic_days_receipts_and_retry(env, monkeypatch):
         ctx = await service.context(db, SimpleNamespace(id=1, status='active'))
         ctx.credit(545)
         await ctx.save()
-    for reward in ['traffic', 'day']:
+    for reward,option in [('gift_80','traffic'),('gift_45','hours')]:
         body = {
             'action': 'purchase',
-            'reward_id': reward,
+            'reward_id': reward, 'option':option,
             'request_id': 'real-adapter-' + reward,
             'subscription_id': 42,
         }
@@ -384,10 +384,10 @@ async def test_settings_lock_and_no_forged_date(env, monkeypatch):
     monkeypatch.setattr(service, 'clock', lambda: datetime.fromisoformat('2026-11-30T23:59:59+03:00'))
     prices = {r['id']: r['cost'] for r in service.REWARDS}
     assert (
-        await env.client.patch('/cabinet/admin/snow-event', json={'goal': 500, 'prices': prices})
+        await env.client.patch('/cabinet/admin/snow-event', json={'goal': 1500, 'prices': prices})
     ).status_code == 200
     monkeypatch.setattr(service, 'clock', lambda: datetime.fromisoformat('2026-12-01T00:00:00+03:00'))
     assert (
         await env.client.patch('/cabinet/admin/snow-event', json={'goal': 900, 'prices': prices})
     ).status_code == 409
-    assert (await env.client.get('/cabinet/admin/snow-event')).json()['config']['goal'] == 500
+    assert (await env.client.get('/cabinet/admin/snow-event')).json()['config']['goal'] == 1500

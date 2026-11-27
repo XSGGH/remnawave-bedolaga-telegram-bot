@@ -36,10 +36,15 @@ async def grant_reward(db, user_id, subscription_id, reward, receipt_id, now):
     await undo_grace_overlay_echo(db, sub)
     if not is_subscription_live(None, sub, now=now):
         deny('subscription_required', 'Льготный доступ не является действующей подпиской.', 403)
-    if reward['kind'] == 'days':
+    if reward['kind'] in ('days', 'hours'):
+        sub.end_date += (
+            timedelta(hours=reward['value']) if reward['kind'] == 'hours' else timedelta(days=reward['value'])
+        )
         if sub.is_daily_tariff:
-            deny('daily_tariff', 'Дни доступны для подписки с фиксированным сроком.')
-        sub.end_date += timedelta(days=reward['value'])
+            deny(
+                'unsupported_time',
+                'Подарочное время рассчитано на тариф с оплатой периода. Обмен не выполнен; снежинки сохранены.',
+            )
         await reconcile_tariff_traffic_limit(db, sub)
     else:
         if sub.traffic_limit_gb <= 0 or not sub.tariff or sub.tariff.traffic_limit_gb <= 0:

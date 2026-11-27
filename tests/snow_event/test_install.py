@@ -1,4 +1,5 @@
 import importlib.util
+import json
 from pathlib import Path
 
 import pytest
@@ -43,6 +44,13 @@ def test_overlay_preserves_custom_server_code_and_is_idempotent(tmp_path):
         target = tmp_path / name
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(content, encoding='utf-8')
+    for name, blocks in json.loads((ROOT / 'scripts/xsg-snow-integration.json').read_text(encoding='utf-8')).items():
+        content = (ROOT / name).read_text(encoding='utf-8')
+        for block in reversed(blocks):
+            content = content.replace(block['new'], block['old'])
+        target = tmp_path / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(content + '\nCUSTOM_PRODUCTION_SETTING = 987\n', encoding='utf-8')
     first = overlay.apply(ROOT, tmp_path)
     before = {name: (tmp_path / name).read_text(encoding='utf-8') for name in first}
     overlay.apply(ROOT, tmp_path)
@@ -51,6 +59,7 @@ def test_overlay_preserves_custom_server_code_and_is_idempotent(tmp_path):
     assert "CUSTOM_ROUTE = 'keep me'" in before['app/cabinet/routes/__init__.py']
     assert 'custom_hook(app)' in before['app/webserver/unified_app.py']
     assert not (tmp_path / '.env').exists()
+    assert 'CUSTOM_PRODUCTION_SETTING = 987' in before['app/services/pricing_engine.py']
 
 
 def test_overlay_fails_without_writing_for_unknown_server(tmp_path):
@@ -62,3 +71,20 @@ def test_overlay_fails_without_writing_for_unknown_server(tmp_path):
     with pytest.raises(SystemExit):
         overlay.apply(ROOT, tmp_path)
     assert not (tmp_path / 'app/services/snow_event.py').exists()
+
+
+def test_world_migration_additive_idempotent_and_protects_entitlements(tmp_path):
+    migration = load(ROOT / 'migrations/alembic/versions/0133_snow_world.py')
+    engine = create_engine(f'sqlite:///{tmp_path}/world-migration.db')
+    with engine.begin() as connection:
+        migration.op = Operations(MigrationContext.configure(connection))
+        connection.exec_driver_sql('CREATE TABLE existing_users (id INTEGER PRIMARY KEY, balance INTEGER)')
+        connection.exec_driver_sql('INSERT INTO existing_users VALUES (1, 12345)')
+        migration.upgrade()
+        migration.upgrade()
+        tables = inspect(connection).get_table_names()
+        assert all(name in tables for name in ['snow_event_world', 'snow_event_entitlements', 'snow_event_audit'])
+        assert connection.exec_driver_sql('SELECT balance FROM existing_users').scalar() == 12345
+        with pytest.raises(RuntimeError, match='cannot be dropped'):
+            migration.downgrade()
+    engine.dispose()

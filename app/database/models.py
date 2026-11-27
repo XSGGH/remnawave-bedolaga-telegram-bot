@@ -5446,4 +5446,7 @@ from app.database.snow_event_models import (  # noqa: F401
     SnowEventDelivery,
     SnowEventParticipant,
     SnowEventPreview,
+    SnowEventWorld,
+    SnowEventEntitlement,
+    SnowEventAudit,
 )

@@ -6,6 +6,10 @@ Unrelated package initializers and external VPN/auth systems are boundary fakes.
 """
 
 import importlib
+import os
+
+
+os.environ.setdefault('BOT_TOKEN', '123456789:test_token_for_local_verification_only')
 import sys
 import types
 from pathlib import Path
@@ -76,6 +80,7 @@ async def env(tmp_path):
     engine = create_async_engine(f'sqlite+aiosqlite:///{tmp_path}/snow.db', connect_args={'timeout': 30})
     tables = [
         models.User.__table__,
+        models.Transaction.__table__,
         models.Tariff.__table__,
         models.Subscription.__table__,
         models.TrafficPurchase.__table__,
@@ -83,6 +88,9 @@ async def env(tmp_path):
         models.SnowEventParticipant.__table__,
         models.SnowEventPreview.__table__,
         models.SnowEventDelivery.__table__,
+        models.SnowEventWorld.__table__,
+        models.SnowEventEntitlement.__table__,
+        models.SnowEventAudit.__table__,
         models.PromoGroup.__table__,
         models.tariff_promo_groups,
     ]

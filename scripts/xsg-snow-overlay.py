@@ -8,12 +8,17 @@ All anchors and target files are validated before writing anything.
 
 import argparse
 import ast
+import json
 from pathlib import Path
 
 
 FILES = (
     'app/database/snow_event_models.py',
     'app/services/snow_event.py',
+    'app/services/snow_world.py',
+    'app/services/snow_world_actions.py',
+    'app/services/snow_games.py',
+    'app/services/snow_quazar.py',
     'app/services/snow_event_rewards.py',
     'app/cabinet/routes/snow_event.py',
     'scripts/xsg-snow-schema.py',
@@ -31,6 +36,8 @@ def apply(source, target):
     content = (target / name).read_text(encoding='utf-8')
     if 'from app.database.snow_event_models import' not in content:
         content += '\n\nfrom app.database.snow_event_models import (\n    SnowEventConfig, SnowEventDelivery, SnowEventParticipant, SnowEventPreview,\n)\n'
+    if '    SnowEventWorld,' not in content:
+        content += '\nfrom app.database.snow_event_models import (\n    SnowEventWorld, SnowEventEntitlement, SnowEventAudit,\n)\n'
     changes[name] = content
     name = 'app/cabinet/routes/__init__.py'
     content = (target / name).read_text(encoding='utf-8')
@@ -55,6 +62,19 @@ def apply(source, target):
             1,
         )
     changes[name] = content
+    patches = json.loads((source / 'scripts/xsg-snow-integration.json').read_text(encoding='utf-8'))
+    for name, blocks in patches.items():
+        content = (target / name).read_text(encoding='utf-8')
+        for block in blocks:
+            old, new, count = block['old'], block['new'], block['count']
+            if content.count(new) == count:
+                continue  # already applied, including a repeated installation
+            if content.count(old) != count:
+                raise SystemExit(
+                    f'Unsupported integration anchor in {name}. Nothing changed; running containers preserved.'
+                )
+            content = content.replace(old, new)
+        changes[name] = content
     for content in changes.values():
         ast.parse(content)
     for name, content in changes.items():

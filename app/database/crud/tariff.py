@@ -75,6 +75,7 @@ async def get_tariff_by_id(
     tariff_id: int,
     *,
     with_promo_groups: bool = True,
+    user_id: int | None = None,
 ) -> Tariff | None:
     """Получает тариф по ID."""
     query = select(Tariff).where(Tariff.id == tariff_id)
@@ -83,7 +84,13 @@ async def get_tariff_by_id(
         query = query.options(selectinload(Tariff.allowed_promo_groups))
 
     result = await db.execute(query)
-    return result.scalars().first()
+    tariff = result.scalars().first()
+    if tariff and user_id is not None and getattr(tariff, 'panel_tag', None) == 'XSG_QUAZAR':
+        from app.services.snow_event import clock
+        from app.services.snow_quazar import for_user
+
+        return await for_user(db, tariff, user_id, clock())
+    return tariff
 
 
 async def count_tariffs(db: AsyncSession, *, include_inactive: bool = False) -> int:
@@ -148,6 +155,8 @@ async def get_all_active_tariffs(db: AsyncSession) -> list[Tariff]:
 async def get_tariffs_for_user(
     db: AsyncSession,
     promo_group_id: int | None = None,
+    *,
+    user_id: int | None = None,
 ) -> list[Tariff]:
     """
     Получает тарифы, доступные для пользователя с учетом его промогруппы.
@@ -175,6 +184,21 @@ async def get_tariffs_for_user(
                 available_tariffs.append(tariff)
         # else: пользователь без промогруппы, а у тарифа есть ограничения - пропускаем
 
+    if user_id is not None:
+        from app.services.snow_event import clock
+        from app.services.snow_quazar import allowed, for_user
+
+        now = clock()
+        if await allowed(db, user_id, now):
+            exclusive = (
+                await db.execute(
+                    select(Tariff)
+                    .where(Tariff.panel_tag == 'XSG_QUAZAR')
+                    .options(selectinload(Tariff.allowed_promo_groups))
+                )
+            ).scalar_one_or_none()
+            if exclusive:
+                available_tariffs.append(await for_user(db, exclusive, user_id, now))
     return available_tariffs
 
 

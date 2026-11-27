@@ -92,7 +92,7 @@ async def preview_tariff_switch(
         )
 
     current_tariff = await get_tariff_by_id(db, subscription.tariff_id)
-    new_tariff = await get_tariff_by_id(db, request.tariff_id)
+    new_tariff = await get_tariff_by_id(db, request.tariff_id, user_id=user.id)
 
     if not new_tariff or not new_tariff.is_active:
         raise HTTPException(
@@ -270,7 +270,7 @@ async def switch_tariff(
         )
 
     current_tariff = await get_tariff_by_id(db, subscription.tariff_id)
-    new_tariff = await get_tariff_by_id(db, request.tariff_id)
+    new_tariff = await get_tariff_by_id(db, request.tariff_id, user_id=user.id)
 
     if not new_tariff or not new_tariff.is_active:
         raise HTTPException(

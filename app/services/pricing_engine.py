@@ -254,6 +254,8 @@ class PricingEngine:
 
         Для всех типов переключений скидки (group + offer) применяются stacked.
         """
+        if getattr(new_tariff, 'panel_tag', None) == 'XSG_QUAZAR':
+            user = None
         current_is_daily = getattr(current_tariff, 'is_daily', False) if current_tariff else False
         new_is_daily = getattr(new_tariff, 'is_daily', False)
 
@@ -582,6 +584,27 @@ class PricingEngine:
         Promo-offer discount applied on the discounted subtotal.
         Device cost is monthly × months_in_period.
         """
+        if getattr(tariff, 'panel_tag', None) == 'XSG_QUAZAR':
+            if period_days != 30 or device_limit != 5 or custom_traffic_gb is not None:
+                raise ValueError('Квазар: 30 дней, 5 устройств, фиксированные параметры')
+            return RenewalPricing(
+                base_price=18000,
+                servers_price=0,
+                traffic_price=0,
+                devices_price=0,
+                promo_group_discount=0,
+                promo_offer_discount=0,
+                final_total=18000,
+                period_days=30,
+                is_tariff_mode=True,
+                breakdown={
+                    'tariff_id': tariff.id,
+                    'extra_devices': 0,
+                    'group_discount_pct': {'period': 0, 'devices': 0},
+                    'offer_discount_pct': 0,
+                    'months_in_period': 1,
+                },
+            )
         months = calculate_months_from_days(period_days)
 
         # --- Base price ---

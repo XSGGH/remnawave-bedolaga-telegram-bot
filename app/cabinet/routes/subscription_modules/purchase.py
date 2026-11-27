@@ -161,6 +161,8 @@ async def _build_tariff_response(
     if promo_group is None and user:
         # Fallback to legacy promo_group attribute
         promo_group = getattr(user, 'promo_group', None)
+    if getattr(tariff, 'panel_tag', None) == 'XSG_QUAZAR':
+        promo_group = None
     promo_group_name = promo_group.name if promo_group else None
 
     # Вычисляем доп. устройства для текущего тарифа (при продлении)
@@ -359,7 +361,7 @@ async def get_purchase_options(
                 # Fallback to legacy promo_group attribute
                 promo_group = getattr(user, 'promo_group', None)
             promo_group_id = promo_group.id if promo_group else None
-            tariffs = await get_tariffs_for_user(db, promo_group_id)
+            tariffs = await get_tariffs_for_user(db, promo_group_id, user_id=user.id)
 
             if settings.is_multi_tariff_enabled():
                 from app.database.crud.subscription import get_active_subscriptions_by_user_id
@@ -690,7 +692,7 @@ async def purchase_tariff(
             )
 
         # Get tariff
-        tariff = await get_tariff_by_id(db, request.tariff_id)
+        tariff = await get_tariff_by_id(db, request.tariff_id, user_id=user.id)
         if not tariff or not tariff.is_active:
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
