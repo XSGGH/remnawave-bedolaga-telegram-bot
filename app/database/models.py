@@ -5439,3 +5439,11 @@ class UserReminderState(Base):
     # Последний успех — по нему общий лимит «одно напоминание в сутки».
     last_success_at = Column(AwareDateTime(), nullable=True)
     dismissed_at = Column(AwareDateTime(), nullable=True)
+
+# Register additive event tables in Base.metadata for fresh installations too.
+from app.database.snow_event_models import (  # noqa: F401
+    SnowEventConfig,
+    SnowEventDelivery,
+    SnowEventParticipant,
+    SnowEventPreview,
+)

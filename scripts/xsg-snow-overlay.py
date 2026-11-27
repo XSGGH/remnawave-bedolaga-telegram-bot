@@ -1,0 +1,73 @@
+#!/usr/bin/env python3
+# ruff: noqa: N999
+"""Apply only the event modules and three additive hooks to a server snapshot.
+
+No checkout of the development bot branch, no replacement of server configs.
+All anchors and target files are validated before writing anything.
+"""
+
+import argparse
+import ast
+from pathlib import Path
+
+
+FILES = (
+    'app/database/snow_event_models.py',
+    'app/services/snow_event.py',
+    'app/services/snow_event_rewards.py',
+    'app/cabinet/routes/snow_event.py',
+    'scripts/xsg-snow-schema.py',
+)
+
+
+def apply(source, target):
+    source, target = Path(source).resolve(), Path(target).resolve()
+    changes = {}
+    for name in FILES:
+        content = (source / name).read_text(encoding='utf-8')
+        ast.parse(content)
+        changes[name] = content
+    name = 'app/database/models.py'
+    content = (target / name).read_text(encoding='utf-8')
+    if 'from app.database.snow_event_models import' not in content:
+        content += '\n\nfrom app.database.snow_event_models import (\n    SnowEventConfig, SnowEventDelivery, SnowEventParticipant, SnowEventPreview,\n)\n'
+    changes[name] = content
+    name = 'app/cabinet/routes/__init__.py'
+    content = (target / name).read_text(encoding='utf-8')
+    if 'router.include_router(snow_event_router)' not in content:
+        content += '\n\nfrom .snow_event import router as snow_event_router\nrouter.include_router(snow_event_router)\n'
+    changes[name] = content
+    name = 'app/webserver/unified_app.py'
+    content = (target / name).read_text(encoding='utf-8')
+    if (
+        "name='snow-event-delivery'" not in content
+        and 'from app.services.snow_event_rewards import start_worker, stop_worker' not in content
+    ):
+        anchor = '    app = _create_base_app(lifespan=lifespan)'
+        if content.count(anchor) != 1 or 'startup_handlers:' not in content or 'shutdown_handlers:' not in content:
+            raise SystemExit(
+                'Unsupported API lifespan. Nothing changed; keep the running container and send the version for adaptation.'
+            )
+        content = content.replace(
+            anchor,
+            anchor
+            + '\n\n    if settings.is_cabinet_enabled():\n        from app.services.snow_event_rewards import start_worker, stop_worker\n        startup_handlers.append(start_worker)\n        shutdown_handlers.append(stop_worker)\n',
+            1,
+        )
+    changes[name] = content
+    for content in changes.values():
+        ast.parse(content)
+    for name, content in changes.items():
+        file = target / name
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_text(content, encoding='utf-8')
+    return tuple(changes)
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser()
+    parser.add_argument('source')
+    parser.add_argument('target')
+    args = parser.parse_args()
+    for name in apply(args.source, args.target):
+        print(name)

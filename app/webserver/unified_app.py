@@ -168,6 +168,12 @@ def create_unified_app(
 
     app = _create_base_app(lifespan=lifespan)
 
+    if settings.is_cabinet_enabled():
+        from app.services.snow_event_rewards import start_worker, stop_worker
+
+        startup_handlers.append(start_worker)
+        shutdown_handlers.append(stop_worker)
+
     app.state.bot = bot
     app.state.dispatcher = dispatcher
     app.state.payment_service = payment_service
