@@ -1,10 +1,13 @@
 """Domain tests do not import production configuration or connect to a database."""
 
 import importlib.util
+import sys
 import unittest
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
+
+sys.path.insert(0, str(Path(__file__).parents[1]))
 
 spec = importlib.util.spec_from_file_location('mosaics', Path(__file__).parents[1] / 'app/services/snow_mosaics.py')
 m = importlib.util.module_from_spec(spec)
@@ -18,21 +21,21 @@ class MosaicsTest(unittest.TestCase):
             m.day_at(datetime(2026, 12, 1))
 
     def test_exact_grids(self):
-        self.assertEqual([m.capacity(c) for c in m.MAIN], [72, 72, 80])
+        self.assertEqual([m.capacity(c) for c in m.MAIN], [36] * 6 + [48])
         for c in m.MAIN:
             order = m.tile_order(c['columns'], c['rows'])
             self.assertEqual(sorted(order), list(range(m.capacity(c))))
-            self.assertIn(order[0] % 8, (3, 4))
+            self.assertEqual(len(order), len(set(order)))
 
     def test_unique_daily_contribution(self):
         w = m.empty_world()
         self.assertTrue(m.contribute(w, 1, '2026-12-01'))
         self.assertFalse(m.contribute(w, 1, '2026-12-01'))
         self.assertTrue(m.contribute(w, 1, '2026-12-02'))
-        self.assertEqual(w['counts']['meeting'], 2)
+        self.assertEqual(w['counts']['niveya'], 2)
 
     def test_activity_simulations(self):
-        for users in (5, 8, 10, 25, 100):
+        for users in (5, 8, 9, 10, 25, 100):
             w = m.empty_world()
             completions = {}
             for day in range(1, 32):
@@ -42,29 +45,65 @@ class MosaicsTest(unittest.TestCase):
                 for chapter in m.MAIN:
                     if w['counts'].get(chapter['id'], 0) == m.capacity(chapter):
                         completions.setdefault(chapter['id'], day)
-            if users >= 8:
-                self.assertEqual(len(completions), 3)
-                self.assertLessEqual(completions['family'], 30)
+            if users >= 9:
+                self.assertEqual(len(completions), 7)
+                self.assertLessEqual(completions['domira'], 30)
             else:
-                self.assertNotEqual(w['counts'].get('family'), 80)
+                self.assertNotEqual(w['counts'].get('domira'), 48)
             self.assertEqual(len(w['contributions']), users * 31)
             self.assertEqual(sum(w['counts'].values()) + len(w['reserve']), users * 31)
             self.assertTrue(all(w['counts'].get(c['id'], 0) <= m.capacity(c) for c in m.MAIN))
 
     def test_dates_and_finale(self):
         w = m.empty_world()
-        for i in range(100):
+        self.assertFalse(m.public_world(w, 1, '2026-11-30')['chapters'][0]['unlocked'])
+        for i in range(35):
             m.contribute(w, i, '2026-12-01')
-        self.assertEqual(w['counts'], {'meeting': 72})
-        self.assertEqual(len(w['reserve']), 28)
         self.assertFalse(m.public_world(w, 1, '2026-12-01')['chapters'][1]['unlocked'])
-        w['counts']['family'] = 80
-        self.assertIsNone(m.public_world(w, 1, '2026-12-30')['chapters'][2]['story'])
-        self.assertIsNotNone(m.public_world(w, 1, '2026-12-31')['chapters'][2]['story'])
+        m.contribute(w, 35, '2026-12-01')
+        self.assertTrue(m.public_world(w, 1, '2026-12-01')['chapters'][1]['unlocked'])
+        for i in range(36, 264):
+            m.contribute(w, i, '2026-12-01')
+        state = m.public_world(w, 1, '2026-12-01')
+        self.assertEqual(len(state['chapters'][6]['tiles']), 48)
+        self.assertTrue(state['chapters'][6]['story'])
+        self.assertFalse(state['epilogue'])
+        self.assertTrue(m.public_world(w, 1, '2026-12-31')['epilogue'])
+        self.assertEqual(m.tile_order(8, 6, 'domira')[-9:], [22, 30, 38, 36, 37, 21, 20, 29, 28])
+
+    def test_migration_preserves_unique_real_contributions(self):
+        old = {
+            'version': 1,
+            'counts': {'meeting': 72, 'home': 72, 'family': 80},
+            'contributions': {
+                f'{i}:2026-12-01': {'user': str(i), 'day': '2026-12-01', 'mosaic': 'meeting'} for i in range(230)
+            },
+            'reserve': [str(i) for i in range(6)],
+            'bonuses': [],
+            'audit': [],
+        }
+        new = m.upgrade_world(old)
+        self.assertEqual(sum(new['counts'].values()), 230)
+        self.assertEqual(len(new['contributions']), 230)
+        self.assertFalse(m.contribute(new, 1, '2026-12-01'))
+        self.assertEqual(old['counts']['meeting'], 72)
+        self.assertEqual(new['version'], 2)
+
+    def test_redeploy_after_old_image_and_bonus_progress(self):
+        old = m.empty_world()
+        old['counts'] = {'niveya': 36, 'meeting': 2, 'bonus-test': 3}
+        old['bonuses'] = [{'id': 'bonus-test'}]
+        old['contributions'] = {'7:2026-12-01': {'user': '7', 'day': '2026-12-01', 'mosaic': 'bonus-test'}}
+        upgraded = m.upgrade_world(old)
+        self.assertEqual(upgraded['counts']['bonus-test'], 3)
+        self.assertEqual(sum(upgraded['counts'].values()), 41)
+        self.assertEqual(upgraded['counts']['solaria'], 2)
+        self.assertEqual(upgraded['contributions']['7:2026-12-01']['mosaic'], 'bonus-test')
+        self.assertIs(m.upgrade_world(upgraded), upgraded)
 
     def test_bonus_and_reserve(self):
         w = m.empty_world()
-        for i in range(100):
+        for i in range(292):
             m.contribute(w, i, '2026-12-01')
         bonus = dict(
             id='first-snow',
@@ -85,6 +124,7 @@ class MosaicsTest(unittest.TestCase):
         self.assertEqual(m.apply_reserve(w, '2026-12-02', 'admin', 'Резерв'), 24)
         self.assertEqual(m.apply_reserve(w, '2026-12-02', 'admin', 'Повтор'), 0)
         self.assertEqual(len(w['reserve']), 4)
+        self.assertEqual(m.public_world(w, 1, '2026-12-02')['home_lights'], 5)
         with self.assertRaises(m.MosaicError):
             m.configure_bonus(w, bonus, '2026-12-02', 'admin', 'Изменить опубликованную')
 
@@ -97,9 +137,9 @@ class MosaicsTest(unittest.TestCase):
             (1, '2026-12-01', ''),
         ):
             with self.assertRaises(m.MosaicError):
-                m.correct(w, 'meeting', delta, day, 'admin', reason)
-        m.correct(w, 'meeting', 2, '2026-12-01', 'admin', 'Исправление инцидента')
-        self.assertEqual(w['counts']['meeting'], 2)
+                m.correct(w, 'niveya', delta, day, 'admin', reason)
+        m.correct(w, 'niveya', 2, '2026-12-01', 'admin', 'Исправление инцидента')
+        self.assertEqual(w['counts']['niveya'], 2)
         self.assertEqual(len(w['contributions']), 0)
         self.assertEqual(w['audit'][-1]['reason'], 'Исправление инцидента')
 

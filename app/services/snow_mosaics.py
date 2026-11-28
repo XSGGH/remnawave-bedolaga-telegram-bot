@@ -1,4 +1,4 @@
-"""Three Little Stories: deterministic domain engine, independent of legacy station data.
+"""Seven Planets: deterministic domain engine, independent of legacy station data.
 
 All mutations belong in the existing participant/world CAS transaction. No financial
 operations, wall-clock calls, browser scores or station totals are used here.
@@ -13,48 +13,15 @@ import secrets
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
+from app.services.snow_planets import chapters
+
 
 MSK = ZoneInfo('Europe/Moscow')
-VERSION = 1
+VERSION = 2
 SYMBOLS = ('scarf', 'mitten', 'ornament', 'snowflake', 'cocoa', 'star')
-MAIN = (
-    dict(
-        id='meeting',
-        title='Когда мы встретились',
-        caption='Иногда дружба начинается с половинки шарфа.',
-        start='2026-12-01',
-        finale='2026-12-01',
-        columns=8,
-        rows=9,
-        kind='main',
-        order=0,
-        story='Под фонарём замерзал маленький Снежок. Уголёк остановился рядом и поделился красным шарфом. С этого началась их дружба.',
-    ),
-    dict(
-        id='home',
-        title='Наш маленький дом',
-        caption='Дом — это место, где для тебя оставили стул.',
-        start='2026-12-11',
-        finale='2026-12-11',
-        columns=8,
-        rows=9,
-        kind='main',
-        order=1,
-        story='Теперь они жили вместе: две чашки, мягкие пледы и снег за окном. Третий стул ждал того, кому однажды понадобится дом.',
-    ),
-    dict(
-        id='family',
-        title='Место для ещё одного',
-        caption='Для тепла всегда найдётся ещё одно место.',
-        start='2026-12-21',
-        finale='2026-12-31',
-        columns=8,
-        rows=10,
-        kind='main',
-        order=2,
-        story='В снегопад они нашли рыжего котёнка. Снежок принёс плед, Уголёк поставил третью чашку. В новогоднюю ночь они уснули втроём, а рядом лежал красный шарф, с которого всё началось. С Новым годом! Пусть у каждого будет место, где его ждут.',
-    ),
-)
+
+
+MAIN = tuple(chapters())
 
 
 class MosaicError(ValueError):
@@ -83,16 +50,72 @@ def capacity(mosaic):
     return mosaic['columns'] * mosaic['rows']
 
 
-def tile_order(columns, rows):
-    # Reveal characters and the central gesture first, expanding to the setting.
-    return sorted(
-        range(columns * rows),
-        key=lambda n: (
-            (n % columns - (columns - 1) / 2) ** 2 + (n // columns - (rows - 1) / 2) ** 2,
-            n // columns,
-            n % columns,
-        ),
+def tile_order(columns, rows, chapter_id=None):
+    # Authored dramatic areas. A dispersed, fixed environmental sequence comes
+    # before the clue/hero; the missing friend occupies the last Domira cells.
+    endings = {
+        'niveya': [14, 15, 20, 21, 26, 27],
+        'solaria': [15, 16, 21, 22, 27, 28],
+        'orida': [13, 14, 19, 20, 25, 26],
+        'marena': [15, 16, 21, 22, 27, 28],
+        'lioris': [25, 26, 19, 13, 7, 8, 14, 20],
+        'efiria': [14, 15, 20, 21, 26, 27],
+        'domira': [22, 30, 38, 36, 37, 21, 20, 29, 28],
+    }
+    total = columns * rows
+    final = [n for n in endings.get(chapter_id, []) if n < total]
+    seed = sum(map(ord, chapter_id or 'bonus'))
+    environment = [n for n in range(total) if n not in final]
+    environment.sort(
+        key=lambda n: (1 <= n % columns < columns - 1 and 1 <= n // columns < rows - 1, (n * 17 + seed) % total)
     )
+    return environment + final
+
+
+def needs_upgrade(world):
+    # An old image can write its three chapter ids after an operational rollback.
+    return world.get('version') != VERSION or bool({'meeting', 'home', 'family'} & world.get('counts', {}).keys())
+
+
+def upgrade_world(previous):
+    if not needs_upgrade(previous):
+        return previous
+    result = empty_world()
+    result['bonuses'] = copy.deepcopy(previous.get('bonuses', []))
+    result['art'] = copy.deepcopy(previous.get('art', {}))
+    bonus_ids = {b['id'] for b in result['bonuses']}
+    for key, entry in sorted(previous.get('contributions', {}).items(), key=lambda item: (item[1]['day'], item[0])):
+        if entry.get('mosaic') in bonus_ids:
+            result['contributions'][key] = copy.deepcopy(entry)
+        else:
+            contribute(result, entry['user'], entry['day'])
+    for bonus_id in bonus_ids:
+        result['counts'][bonus_id] = previous.get('counts', {}).get(bonus_id, 0)
+    result['allocations'] = copy.deepcopy(previous.get('allocations', []))
+    old_total = (
+        sum(previous.get('counts', {}).values())
+        + len(previous.get('reserve', []))
+        + previous.get('migration_reserve', 0)
+    )
+    delta = old_total - sum(result['counts'].values()) - len(result['reserve'])
+    remaining = delta
+    for chapter in MAIN if remaining >= 0 else reversed(MAIN):
+        current = result['counts'].get(chapter['id'], 0)
+        change = min(remaining, capacity(chapter) - current) if remaining >= 0 else max(remaining, -current)
+        result['counts'][chapter['id']] = current + change
+        remaining -= change
+    if remaining > 0:
+        result['migration_reserve'] = remaining
+    result['audit'] = copy.deepcopy(previous.get('audit', [])) + [
+        dict(
+            action='migration',
+            reason='Переход к семи планетам: личные награды сохранены, прежний мир архивирован',
+            from_version=previous.get('version', 1),
+            legacy_total=old_total,
+            manual_delta=delta,
+        )
+    ]
+    return result
 
 
 def active_target(world, day, *, bonus_only=False):
@@ -283,17 +306,22 @@ def flip(player, world, user_id, now, attempt_id, index, request_id, *, tick=Non
 
 
 def public_world(world, user_id, day):
-    chapters = []
+    chapter_list = []
+    previous_complete = True
     for item in catalog(world):
         total = capacity(item)
         count = min(total, world['counts'].get(item['id'], 0))
-        unlocked = item['active'] and day >= item['start']
-        story_open = unlocked and count == total and day >= item['finale']
-        chapters.append(
+        unlocked = item['active'] and day >= item['start'] and (previous_complete or item['kind'] != 'main')
+        if item['kind'] == 'main':
+            previous_complete = previous_complete and count == total
+        chapter_list.append(
             dict(
                 id=item['id'],
+                planet=item.get('planet', item['title']),
                 title=item['title'],
                 caption=item.get('caption', ''),
+                climate=item.get('climate', 'Дополнительная история'),
+                colors=item.get('colors', ['#b398cf', '#e5c387']),
                 start=item['start'],
                 finale=item['finale'],
                 kind=item['kind'],
@@ -302,20 +330,26 @@ def public_world(world, user_id, day):
                 count=count if unlocked else 0,
                 total=total,
                 unlocked=unlocked,
-                tiles=tile_order(item['columns'], item['rows'])[
-                    : min(count, total - 8) if item['id'] == 'family' and day < '2026-12-31' else count
-                ]
-                if unlocked
-                else [],
-                image_width=world.get('art', {}).get(item['id'], {}).get('width', 1182),
-                image_height=world.get('art', {}).get(item['id'], {}).get('height', 1330),
-                story=item['story'] if story_open else None,
+                tiles=tile_order(item['columns'], item['rows'], item['id'])[:count] if unlocked else [],
+                image_width=world.get('art', {}).get(item['id'], {}).get('width', 1536),
+                image_height=world.get('art', {}).get(item['id'], {}).get('height', 1024),
+                story=item['story'] if unlocked and count == total else None,
             )
         )
+    chapters = chapter_list
     entries = list(world['contributions'].values())
     return dict(
         chapters=chapters,
-        reserve=len(world['reserve']),
+        reserve=len(world['reserve']) + world.get('migration_reserve', 0) + world.get('preview_reserve', 0),
+        home_lights=(
+            sum(e['mosaic'] not in {m['id'] for m in MAIN} for e in entries)
+            + world.get('migration_reserve', 0)
+            + world.get('preview_reserve', 0)
+        )
+        // 5
+        if all(world['counts'].get(m['id'], 0) == capacity(m) for m in MAIN)
+        else 0,
+        epilogue=day >= '2026-12-31' and all(world['counts'].get(m['id'], 0) == capacity(m) for m in MAIN),
         unique_players=len({v['user'] for v in entries}),
         today_players=len({v['user'] for v in entries if v['day'] == day}),
         personal_contributions=sum(v['user'] == str(user_id) for v in entries),

@@ -110,7 +110,7 @@ async def get_event(user=Depends(get_current_cabinet_user), db=Depends(get_cabin
 
 @router.get('/snow-event/version')
 async def public_version():
-    return {'version': 3, 'event': 'snow-2026', 'starts_at': event_service.START}
+    return {'version': 4, 'event': 'snow-2026', 'starts_at': event_service.START}
 
 
 @router.post('/snow-event/actions')
@@ -189,7 +189,9 @@ async def preview_action(preview_id: str, body: Action, admin=Depends(admin_depe
 
 
 class PreviewUpdate(Scenario):
-    mosaic_count: int | None = Field(default=None, ge=0, le=224)
+    reserve_count: int | None = Field(default=None, ge=0, le=10000)
+    planet: str | None = Field(default=None, max_length=40)
+    mosaic_count: int | None = Field(default=None, ge=0, le=264)
     reset: bool = False
     balance_delta: int = Field(default=0, ge=-10000, le=10000)
     global_earned: int | None = Field(default=None, ge=0, le=100000000)
@@ -245,6 +247,12 @@ async def update_preview(
         progress['balance'] = max(0, progress['earned'] - sum(r['cost'] for r in progress['receipts']))
         progress.pop('quazar', None)
         await ctx.unlock_quazar()
+    if body.planet is not None:
+        from app.services.snow_planets import PLANETS
+
+        if body.planet not in {p['id'] for p in PLANETS}:
+            deny('invalid_planet', 'Неизвестная планета.', 422)
+        ctx.data['planet'] = body.planet
     if body.mosaic_count is not None:
         from app.services import snow_mosaic_context as mosaic_ctx, snow_mosaics as domain
 
@@ -253,6 +261,11 @@ async def update_preview(
         for chapter in domain.MAIN:
             world['counts'][chapter['id']] = min(domain.capacity(chapter), remaining)
             remaining = max(0, remaining - domain.capacity(chapter))
+    if body.reserve_count is not None:
+        from app.services import snow_mosaic_context as mosaic_ctx
+
+        _, world = mosaic_ctx.documents(ctx)
+        world['preview_reserve'] = body.reserve_count
     await ctx.save()
     return {'ok': True}
 
@@ -453,7 +466,7 @@ async def restore(body: Restore, admin=Depends(admin_dependency), db=Depends(get
     return {'ok': True, 'credited': amount}
 
 
-# Three Little Stories: the same transaction and owner checks in real and preview.
+# Seven planets: the same transaction and owner checks in real and preview.
 from fastapi.responses import FileResponse
 
 from app.services import snow_mosaic_context as mosaics, snow_mosaics as mosaic_domain
@@ -535,25 +548,31 @@ async def mosaic_admin_state(admin=Depends(admin_dependency), db=Depends(get_cab
     day = datetime.fromisoformat(ctx.day).date()
     span = min(7, max(0, (day - datetime(2026, 12, 1).date()).days + 1))
     average = sum(by_day.get((day - timedelta(days=i)).isoformat(), 0) for i in range(span)) / span if span else 0
-    forecast = {}
-    cursor = day
-    for chapter in mosaic_domain.MAIN:
-        start = datetime.fromisoformat(chapter['start']).date()
-        cursor = max(cursor, start)
-        left = mosaic_domain.capacity(chapter) - world['counts'].get(chapter['id'], 0)
-        if average > 0:
-            from math import ceil
+    from math import ceil
 
-            cursor += timedelta(days=max(0, ceil(left / average) - 1))
-            forecast[chapter['id']] = cursor.isoformat()
-            if left:
-                cursor += timedelta(days=1)
-        else:
-            forecast[chapter['id']] = None
+    forecast = {}
+    remaining_total = 0
+    base = max(day, datetime(2026, 12, 1).date())
+    for chapter in mosaic_domain.MAIN:
+        left = max(0, mosaic_domain.capacity(chapter) - world['counts'].get(chapter['id'], 0))
+        remaining_total += left
+        forecast[chapter['id']] = (
+            (base + timedelta(days=max(0, ceil(remaining_total / average) - 1))).isoformat() if average > 0 else None
+        )
+    scenarios = {
+        str(rate): {
+            'date': (base + timedelta(days=max(0, ceil(remaining_total / rate) - 1))).isoformat(),
+            'remaining': remaining_total,
+            'daily': rate,
+            'on_time': (base + timedelta(days=max(0, ceil(remaining_total / rate) - 1))).isoformat() <= '2026-12-31',
+        }
+        for rate in (5, 8, 9, 10)
+    }
     data.update(
         daily=by_day,
         average_daily=average,
         forecast=forecast,
+        scenarios=scenarios,
         audit=world['audit'][-100:],
         catalog=mosaic_domain.catalog(world),
     )

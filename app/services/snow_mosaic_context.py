@@ -22,6 +22,12 @@ BONUS_ROOT = Path(__file__).resolve().parents[2] / 'data' / 'snow-mosaics'
 def documents(ctx):
     player = ctx.progress.setdefault('mosaics', domain.empty_player())
     world = ctx.world.setdefault('mosaics', domain.empty_world())
+    if domain.needs_upgrade(world):
+        import copy
+
+        archive = 'mosaics_archive_v1' if world.get('version', 1) == 1 else 'mosaics_archive_after_rollback'
+        ctx.world.setdefault(archive, copy.deepcopy(world))
+        world = ctx.world['mosaics'] = domain.upgrade_world(world)
     return player, world
 
 
@@ -37,6 +43,11 @@ def state(ctx):
     else:
         public = None
     result.update(
+        personal_days=[
+            {'date': day, 'best': value.get('best', 0), 'attempts': len(value.get('attempts', []))}
+            for day, value in sorted(player['days'].items())
+        ],
+        personal_earned=sum(value.get('best', 0) for value in player['days'].values()),
         best=today.get('best', 0),
         attempts_used=len(attempts),
         attempt=public,

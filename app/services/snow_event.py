@@ -199,6 +199,7 @@ class SnowContext(WorldActions):
             'rewards': self.config['rewards'],
             'preview': self.preview,
             'preview_id': self.row.id if self.preview else None,
+            'preview_planet': self.data.get('planet') if self.preview else None,
             **await self.world_state(),
             'mosaics': __import__('app.services.snow_mosaic_context', fromlist=['state']).state(self),
         }

@@ -16,6 +16,7 @@ FILES = (
     'app/database/snow_event_models.py',
     'app/services/snow_event.py',
     'app/services/snow_mosaics.py',
+    'app/services/snow_planets.py',
     'app/services/snow_mosaic_context.py',
     'app/services/snow_world.py',
     'app/services/snow_world_actions.py',
@@ -79,7 +80,15 @@ def apply(source, target):
         changes[name] = content
     for content in changes.values():
         ast.parse(content)
-    for folder, count in (('meeting', 72), ('home', 72), ('family', 80)):
+    for folder, count in (
+        ('niveya', 36),
+        ('solaria', 36),
+        ('orida', 36),
+        ('marena', 36),
+        ('lioris', 36),
+        ('efiria', 36),
+        ('domira', 48),
+    ):
         for index in range(count):
             name = f'resources/snow-mosaics/{folder}/{index}.webp'
             changes[name] = (source / name).read_bytes()

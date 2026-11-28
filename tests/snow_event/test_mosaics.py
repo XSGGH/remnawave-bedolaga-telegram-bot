@@ -72,9 +72,9 @@ async def test_subscription_dates_tiles_and_owner(env):
     await env.client.patch(
         path, json={'date': '2026-12-15T12:00:00+03:00', 'subscription': 'active', 'mosaic_count': 144}
     )
-    assert (await env.client.get(path + '/mosaics/meeting/tiles/0')).status_code == 200
-    assert (await env.client.get(path + '/mosaics/family/tiles/0')).status_code == 404
-    assert (await env.client.get(path + '/mosaics/meeting/tiles/72')).status_code == 404
+    assert (await env.client.get(path + '/mosaics/niveya/tiles/0')).status_code == 200
+    assert (await env.client.get(path + '/mosaics/domira/tiles/0')).status_code == 404
+    assert (await env.client.get(path + '/mosaics/niveya/tiles/36')).status_code == 404
     assert (await env.client.get(path, headers={'X-Test-User': '2'})).status_code == 404
     assert (
         await env.client.post(path + '/mosaics/actions', json={'action': 'start'}, headers={'X-Test-Admin': 'no'})
@@ -82,24 +82,24 @@ async def test_subscription_dates_tiles_and_owner(env):
     assert (
         await env.client.post(
             '/cabinet/admin/snow-event/mosaics',
-            json={'action': 'correct', 'reason': 'test reason', 'mosaic_id': 'meeting', 'delta': 1},
+            json={'action': 'correct', 'reason': 'test reason', 'mosaic_id': 'niveya', 'delta': 1},
             headers={'X-Test-Admin': 'no'},
         )
     ).status_code == 403
     await env.client.patch(
-        path, json={'date': '2026-12-30T12:00:00+03:00', 'subscription': 'active', 'mosaic_count': 224}
+        path, json={'date': '2026-12-30T12:00:00+03:00', 'subscription': 'active', 'mosaic_count': 264}
     )
     state = (await env.client.get(path)).json()['mosaics']
-    assert len(state['chapters'][2]['tiles']) == 72
-    assert state['chapters'][2]['story'] is None
+    assert len(state['chapters'][6]['tiles']) == 48
+    assert state['chapters'][6]['story']
     await env.client.patch(path, json={'date': '2026-12-31T12:00:00+03:00', 'subscription': 'active'})
     state = (await env.client.get(path)).json()['mosaics']
-    assert len(state['chapters'][2]['tiles']) == 80
-    assert state['chapters'][2]['story']
+    assert len(state['chapters'][6]['tiles']) == 48
+    assert state['chapters'][6]['story']
 
 
 @pytest.mark.asyncio
-async def test_two_real_users_last_piece_and_retries_are_atomic(env, monkeypatch):
+async def test_ten_real_users_last_piece_and_retries_are_atomic(env, monkeypatch):
     from unittest.mock import AsyncMock
 
     from conftest import service
@@ -119,12 +119,13 @@ async def test_two_real_users_last_piece_and_retries_are_atomic(env, monkeypatch
         row = await db.get(models.SnowEventWorld, 1)
         data = dict(row.data)
         world = domain.empty_world()
-        world['counts']['meeting'] = 71
+        world['counts']['niveya'] = 35
         data['mosaics'] = world
         row.data = data
         await db.commit()
     pending = []
-    for user in (1, 2):
+    for user in range(1, 11):
+        tick[0] = 1000000.0  # All ten games start together.
         headers = {'X-Test-User': str(user)}
         response = await env.client.post(
             '/cabinet/snow-event/mosaics/actions', json={'action': 'start'}, headers=headers
@@ -166,9 +167,9 @@ async def test_two_real_users_last_piece_and_retries_are_atomic(env, monkeypatch
         ).status_code == 200
     async with env.sessions() as db:
         world = (await db.get(models.SnowEventWorld, 1)).data['mosaics']
-        assert world['counts']['meeting'] == 72
-        assert len(world['reserve']) == 1 and len(world['contributions']) == 2
-        for user in (1, 2):
+        assert world['counts']['niveya'] == 36
+        assert world['counts']['solaria'] == 9 and len(world['contributions']) == 10
+        for user in range(1, 11):
             assert (await db.get(models.SnowEventParticipant, user)).data['balance'] == 30
 
 
@@ -217,3 +218,63 @@ async def test_bonus_art_enable_and_audit(env, monkeypatch, tmp_path):
     stats = (await env.client.get('/cabinet/admin/snow-event/mosaics')).json()
     assert len(stats['audit']) == 3
     assert stats['chapters'][-1]['image_width'] == 600
+
+
+@pytest.mark.asyncio
+async def test_seven_planets_forecast_and_isolated_reserve(env, monkeypatch):
+    from conftest import service
+
+    monkeypatch.setattr(service, 'clock', lambda: datetime.fromisoformat('2026-12-01T00:00:00+03:00'))
+    before = (await env.client.get('/cabinet/snow-event')).json()
+    report = (await env.client.get('/cabinet/admin/snow-event/mosaics')).json()
+    assert [c['total'] for c in report['chapters']] == [36] * 6 + [48]
+    assert {k: v['date'] for k, v in report['scenarios'].items()} == {
+        '5': '2027-01-22',
+        '8': '2027-01-02',
+        '9': '2026-12-30',
+        '10': '2026-12-27',
+    }
+    assert not report['scenarios']['8']['on_time']
+    path = await preview(env, '2026-12-27')
+    payload = {
+        'date': '2026-12-27T12:00:00+03:00',
+        'subscription': 'active',
+        'planet': 'domira',
+        'mosaic_count': 264,
+        'reserve_count': 46,
+    }
+    assert (await env.client.patch(path, json=payload)).status_code == 200
+    state = (await env.client.get(path)).json()
+    assert state['preview_planet'] == 'domira'
+    assert state['mosaics']['home_lights'] == 9 and not state['mosaics']['epilogue']
+    assert sum(len(c['tiles']) for c in state['mosaics']['chapters']) == 264
+    payload['subscription'] = 'expired'
+    await env.client.patch(path, json=payload)
+    assert (await env.client.post(path + '/mosaics/actions', json={'action': 'start'})).status_code == 403
+    assert (await env.client.get(path)).json()['mosaics']['home_lights'] == 9
+    payload['subscription'] = 'renewed'
+    await env.client.patch(path, json=payload)
+    assert (await env.client.post(path + '/mosaics/actions', json={'action': 'start'})).status_code == 200
+    after = (await env.client.get('/cabinet/snow-event')).json()
+    assert after['mosaics']['reserve'] == before['mosaics']['reserve'] == 0
+    assert after['progress']['balance'] == before['progress']['balance']
+    assert after['mosaics']['today_players'] == before['mosaics']['today_players']
+
+
+@pytest.mark.asyncio
+async def test_final_friend_tiles_stay_private_and_full_image_is_not_public(env):
+    path = await preview(env, '2026-12-15')
+    payload = {'date': '2026-12-15T12:00:00+03:00', 'subscription': 'active', 'planet': 'domira', 'mosaic_count': 255}
+    await env.client.patch(path, json=payload)
+    state = (await env.client.get(path)).json()['mosaics']['chapters'][6]
+    hidden = [22, 30, 38, 36, 37, 21, 20, 29, 28]
+    assert not set(hidden) & set(state['tiles']) and state['story'] is None
+    for tile in hidden:
+        assert (await env.client.get(path + f'/mosaics/domira/tiles/{tile}')).status_code == 404
+    assert (await env.client.get(path + '/mosaics/domira.webp')).status_code == 404
+    payload['mosaic_count'] = 264
+    await env.client.patch(path, json=payload)
+    for tile in hidden:
+        response = await env.client.get(path + f'/mosaics/domira/tiles/{tile}')
+        assert response.status_code == 200 and response.headers['content-type'] == 'image/webp'
+        assert 'no-store' in response.headers['cache-control']
