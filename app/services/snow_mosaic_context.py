@@ -31,45 +31,65 @@ def documents(ctx):
     return player, world
 
 
-def state(ctx):
+def state(ctx, *, sessions=True):
     player, world = documents(ctx)
     result = domain.public_world(world, ctx.row.owner_id if ctx.preview else ctx.row.user_id, ctx.day)
     today = player['days'].get(ctx.day, {})
     attempts = today.get('attempts', [])
-    resumable = attempts and not attempts[-1]['finished'] and game_clock() - attempts[-1]['started'] <= 180
+    tick = game_clock()
+    latest = attempts[-1] if attempts else None
+    resumable = latest and not latest['finished']
+    if resumable and not sessions:
+        resumable = 'session_revision' in latest or tick - latest['started'] <= domain.GAME_SECONDS
     if resumable:
-        public = domain.public_attempt(attempts[-1])
-        public['elapsed'] = max(0, game_clock() - attempts[-1]['started'])
+        public = domain.session_attempt(latest, tick)
+        # Keep a live legacy party usable while old clients are being replaced.
+        if not sessions and 'session_revision' not in latest:
+            public['elapsed'] = max(0, tick - latest['started'])
     else:
         public = None
     result.update(
         personal_days=[
-            {'date': day, 'best': value.get('best', 0), 'attempts': len(value.get('attempts', []))}
+            {'date': day, 'best': value.get('best', 0), 'attempts': domain.attempts_used(value)}
             for day, value in sorted(player['days'].items())
         ],
         personal_earned=sum(value.get('best', 0) for value in player['days'].values()),
         best=today.get('best', 0),
-        attempts_used=len(attempts),
+        attempts_used=domain.attempts_used(today),
+        session_version=1,
         attempt=public,
+        attempt_end=domain.session_attempt(latest, tick)['status'] if latest and latest['finished'] else None,
         today=ctx.day,
         server_now=ctx.now.isoformat(),
     )
     return result
 
 
-async def start(ctx):
+async def start(ctx, session=None, used=None):
     ctx.require_access(games=True)
     player, _world = documents(ctx)
-    result = domain.start(player, ctx.now, tick=game_clock())
-    result['elapsed'] = max(0, game_clock() - player['days'][ctx.day]['attempts'][-1]['started'])
-    await ctx.save()
+    result = domain.start(player, ctx.now, tick=game_clock(), session=session, used=used)
+    if not session:
+        result['elapsed'] = max(0, game_clock() - player['days'][ctx.day]['attempts'][-1]['started'])
+    await ctx.save(save_world=False)
     return result
 
 
-async def flip(ctx, attempt_id, index, request_id):
+async def session_action(ctx, action, attempt_id, session, revision, request_id):
+    ctx.require_access(games=True)
+    player, _world = documents(ctx)
+    result = domain.session_action(player, ctx.now, action, attempt_id, session, revision, request_id, tick=game_clock())
+    await ctx.save(save_world=False)
+    return result
+
+
+async def flip(ctx, attempt_id, index, request_id, session=None, revision=None):
     ctx.require_access(games=True)
     player, world = documents(ctx)
     before = player['days'].get(ctx.day, {}).get('best', 0)
+    attempts = player['days'].get(ctx.day, {}).get('attempts', [])
+    attempt = next((a for a in attempts if a['id'] == attempt_id), None)
+    replay = bool(attempt and request_id in attempt['moves'])
     result = domain.flip(
         player,
         world,
@@ -79,7 +99,11 @@ async def flip(ctx, attempt_id, index, request_id):
         index,
         request_id,
         tick=game_clock(),
+        session=session,
+        revision=revision,
     )
+    if replay:
+        return result
     after = player['days'].get(ctx.day, {}).get('best', 0)
     # Read actual persisted-state difference, not result.earned: replay responses
     # intentionally retain the original display receipt for network recovery.
@@ -89,7 +113,7 @@ async def flip(ctx, attempt_id, index, request_id):
         ctx.progress['earned'] += delta
         day = ctx.progress['days'].setdefault(ctx.day, {})
         day.update(game=True, game_kind='mosaic-pairs', completed_at=ctx.now.isoformat())
-    await ctx.save()
+    await ctx.save(save_world=result['contribution'])
     return result
 
 

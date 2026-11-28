@@ -130,7 +130,7 @@ class SnowContext(WorldActions):
         if self.current_phase not in allowed:
             deny('event_closed', 'Это действие недоступно в текущий период события.', 403)
 
-    async def save(self):
+    async def save(self, *, save_world=True):
         row, model = self.row, type(self.row)
         values = {'data': self.data, 'version': row.version + 1}
         if not self.preview:
@@ -145,7 +145,7 @@ class SnowContext(WorldActions):
         if result.rowcount != 1:
             await self.db.rollback()
             deny('concurrent_change', 'Данные уже обновились. Повторите действие.')
-        if not self.preview:
+        if not self.preview and save_world:
             from app.database.models import SnowEventWorld
 
             result = await self.db.execute(
@@ -156,10 +156,10 @@ class SnowContext(WorldActions):
             )
             if result.rowcount != 1:
                 await self.db.rollback()
-                deny('concurrent_change', 'Станция уже обновилась. Повторите действие.')
+                deny('concurrent_change', 'Общий прогресс обновился. Повторите действие.')
         await self.db.commit()
 
-    async def state(self):
+    async def state(self, *, sessions=False):
         progress = {k: copy.deepcopy(v) for k, v in self.progress.items() if k not in ('attempt', 'mosaics')}
         if not self.preview:
             from app.database.models import SnowEventDelivery
@@ -199,9 +199,10 @@ class SnowContext(WorldActions):
             'rewards': self.config['rewards'],
             'preview': self.preview,
             'preview_id': self.row.id if self.preview else None,
+            'preview_revision': self.data.get('scenario_revision') if self.preview else None,
             'preview_planet': self.data.get('planet') if self.preview else None,
             **await self.world_state(),
-            'mosaics': __import__('app.services.snow_mosaic_context', fromlist=['state']).state(self),
+            'mosaics': __import__('app.services.snow_mosaic_context', fromlist=['state']).state(self, sessions=sessions),
         }
 
     async def checkin(self):

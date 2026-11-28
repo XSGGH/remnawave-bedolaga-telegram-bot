@@ -61,9 +61,11 @@ class Action(StrictBody):
     decoration: str = Field(default='', max_length=16)
     consent: bool = False
     choice: str = Field(default='', max_length=16)
+    preview_revision: str | None = Field(default=None, max_length=36)
 
 
 async def perform(ctx, body):
+    check_preview_revision(ctx, body.preview_revision)
     result = None
     if body.action in ('checkin', 'visit', 'start', 'hit', 'finish', 'place', 'vote'):
         deny('replaced_activity', 'Откройте новую игру «Найди пару».', 410)
@@ -101,16 +103,16 @@ async def perform(ctx, body):
 
 
 @router.get('/snow-event')
-async def get_event(user=Depends(get_current_cabinet_user), db=Depends(get_cabinet_db)):
+async def get_event(sessions: bool = False, user=Depends(get_current_cabinet_user), db=Depends(get_cabinet_db)):
     ctx = await context(db, user, create=False)
-    data = await ctx.state()
+    data = await ctx.state(sessions=sessions)
     await db.commit()
     return data
 
 
 @router.get('/snow-event/version')
 async def public_version():
-    return {'version': 4, 'event': 'snow-2026', 'starts_at': event_service.START}
+    return {'version': 5, 'event': 'snow-2026', 'starts_at': event_service.START}
 
 
 @router.post('/snow-event/actions')
@@ -143,7 +145,15 @@ def scenario_data(body):
         '2026-11-01T00:00:00+03:00'
     ) <= body.date <= datetime.fromisoformat('2027-01-31T23:59:59+03:00'):
         deny('invalid_date', 'Выберите дату ноября, декабря 2026 или января 2027 с часовым поясом.', 422)
-    return {'date': body.date.isoformat(), 'subscription': body.subscription, 'tariff': body.tariff}
+    return {
+        'date': body.date.isoformat(), 'subscription': body.subscription,
+        'tariff': body.tariff, 'scenario_revision': str(uuid4()),
+    }
+
+
+def check_preview_revision(ctx, revision):
+    if ctx.preview and revision is not None and revision != (ctx.data.get('scenario_revision') or ''):
+        deny('preview_changed', 'Тестовый сценарий изменился. Обновите его состояние.')
 
 
 @router.post('/admin/snow-event/previews')
@@ -176,9 +186,9 @@ async def create_preview(body: Scenario, admin=Depends(admin_dependency), db=Dep
 
 
 @router.get('/admin/snow-event/previews/{preview_id}')
-async def get_preview(preview_id: str, admin=Depends(admin_dependency), db=Depends(get_cabinet_db)):
+async def get_preview(preview_id: str, sessions: bool = False, admin=Depends(admin_dependency), db=Depends(get_cabinet_db)):
     ctx = await context(db, admin, preview_id)
-    result = await ctx.state()
+    result = await ctx.state(sessions=sessions)
     await db.commit()
     return result
 
@@ -473,19 +483,35 @@ from app.services import snow_mosaic_context as mosaics, snow_mosaics as mosaic_
 
 
 class MosaicMove(StrictBody):
-    action: Literal['start', 'flip']
+    action: Literal['start', 'flip', 'resume', 'pause', 'heartbeat']
     attempt_id: str = Field(default='', max_length=36)
     index: int = Field(default=0, ge=0, le=11)
     request_id: str = Field(default='', max_length=64)
+    session: str | None = Field(default=None, min_length=16, max_length=64)
+    revision: int = Field(default=0, ge=0)
+    used: int | None = Field(default=None, ge=0, le=3)
+    day: str | None = Field(default=None, max_length=10)
+    preview_revision: str | None = Field(default=None, max_length=36)
 
 
 async def mosaic_action(ctx, body):
+    check_preview_revision(ctx, body.preview_revision)
+    if body.session and ctx.preview and body.preview_revision is None:
+        deny('preview_changed', 'Обновите тестовый сценарий.')
+    if body.session and body.day != ctx.day:
+        deny('game_day_changed', 'Наступил новый игровой день. Обновите состояние.')
     try:
-        return {
-            'result': await mosaics.start(ctx)
-            if body.action == 'start'
-            else await mosaics.flip(ctx, body.attempt_id, body.index, body.request_id)
-        }
+        if body.action == 'start':
+            result = await mosaics.start(ctx, body.session, body.used)
+        elif body.action == 'flip':
+            result = await mosaics.flip(ctx, body.attempt_id, body.index, body.request_id, body.session, body.revision)
+        else:
+            if not body.session or len(body.request_id) < 16:
+                deny('session_required', 'Не указан сеанс игры.', 422)
+            result = await mosaics.session_action(
+                ctx, body.action, body.attempt_id, body.session, body.revision, body.request_id
+            )
+        return {'result': result}
     except mosaic_domain.MosaicError as error:
         deny('mosaic_action', str(error))
 
