@@ -160,7 +160,7 @@ class SnowContext(WorldActions):
         await self.db.commit()
 
     async def state(self):
-        progress = {k: copy.deepcopy(v) for k, v in self.progress.items() if k != 'attempt'}
+        progress = {k: copy.deepcopy(v) for k, v in self.progress.items() if k not in ('attempt', 'mosaics')}
         if not self.preview:
             from app.database.models import SnowEventDelivery
 
@@ -200,6 +200,7 @@ class SnowContext(WorldActions):
             'preview': self.preview,
             'preview_id': self.row.id if self.preview else None,
             **await self.world_state(),
+            'mosaics': __import__('app.services.snow_mosaic_context', fromlist=['state']).state(self),
         }
 
     async def checkin(self):

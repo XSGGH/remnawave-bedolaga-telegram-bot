@@ -52,14 +52,14 @@ def test_overlay_preserves_custom_server_code_and_is_idempotent(tmp_path):
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(content + '\nCUSTOM_PRODUCTION_SETTING = 987\n', encoding='utf-8')
     first = overlay.apply(ROOT, tmp_path)
-    before = {name: (tmp_path / name).read_text(encoding='utf-8') for name in first}
+    before = {name: (tmp_path / name).read_bytes() for name in first}
     overlay.apply(ROOT, tmp_path)
-    assert all((tmp_path / name).read_text(encoding='utf-8') == content for name, content in before.items())
-    assert 'CUSTOM_SETTING = 42' in before['app/database/models.py']
-    assert "CUSTOM_ROUTE = 'keep me'" in before['app/cabinet/routes/__init__.py']
-    assert 'custom_hook(app)' in before['app/webserver/unified_app.py']
+    assert all((tmp_path / name).read_bytes() == content for name, content in before.items())
+    assert 'CUSTOM_SETTING = 42' in before['app/database/models.py'].decode('utf-8')
+    assert "CUSTOM_ROUTE = 'keep me'" in before['app/cabinet/routes/__init__.py'].decode('utf-8')
+    assert 'custom_hook(app)' in before['app/webserver/unified_app.py'].decode('utf-8')
     assert not (tmp_path / '.env').exists()
-    assert 'CUSTOM_PRODUCTION_SETTING = 987' in before['app/services/pricing_engine.py']
+    assert 'CUSTOM_PRODUCTION_SETTING = 987' in before['app/services/pricing_engine.py'].decode('utf-8')
 
 
 def test_overlay_fails_without_writing_for_unknown_server(tmp_path):

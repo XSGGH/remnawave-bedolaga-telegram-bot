@@ -7,8 +7,6 @@ from conftest import models, service
 from sqlalchemy import func, select
 from test_event import preview
 
-from app.services import snow_world
-
 
 def repo_source(relative):
     from pathlib import Path
@@ -60,27 +58,6 @@ async def solve(env, path, game, wall, set_clock):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('day', range(1, 11))
-async def test_all_ten_games_require_actual_server_actions(env, monkeypatch, day):
-    path = await preview(env, f'2026-12-{day:02}')
-    wall = datetime.fromisoformat('2026-12-01T12:00:00+03:00')
-
-    def set_clock(value):
-        monkeypatch.setattr(service, 'clock', lambda: value)
-
-    set_clock(wall)
-    game = await action(env, path, {'action': 'start'})
-    assert game['kind'] == snow_world.GAME_KINDS[day - 1]
-    failed = await env.client.post(path + '/actions', json={'action': 'finish', 'attempt_id': game['id']})
-    assert failed.status_code == 409
-    assert (await solve(env, path, game, wall, set_clock))['earned'] == 15
-    assert (await action(env, path, {'action': 'finish', 'attempt_id': game['id']}))['earned'] == 0
-    state = (await env.client.get(path)).json()
-    assert state['progress']['earned'] == 15
-    assert state['world']['total'] == 15
-
-
-@pytest.mark.asyncio
 async def test_choice_pack_orbita_precise_hours_and_no_alternative_replay(env):
     path = await preview(env)
     await env.client.patch(
@@ -107,57 +84,6 @@ async def test_choice_pack_orbita_precise_hours_and_no_alternative_replay(env):
     assert state['progress']['balance'] == 780
     assert state['progress']['earned'] == 800
     assert state['world']['total'] == 0  # injected test balance is not a real community counter
-
-
-@pytest.mark.asyncio
-async def test_community_bonus_never_feeds_lifetime_and_late_participant_can_claim(env):
-    path = await preview(env)
-    await env.client.patch(
-        path,
-        json={
-            'date': '2027-01-01T12:00:00+03:00',
-            'subscription': 'active',
-            'balance_delta': 100,
-            'global_earned': 1000,
-        },
-    )
-    for reward in ['community_600', 'community_1000']:
-        await action(env, path, {'action': 'claim', 'reward_id': reward, 'request_id': 'claim-' + reward})
-    state = (await env.client.get(path)).json()
-    assert state['progress']['balance'] == 130
-    assert state['progress']['earned'] == 100
-    assert state['world']['total'] == 1000
-    assert len(state['world']['events']) == 10
-    assert (
-        await env.client.post(
-            path + '/actions',
-            json={'action': 'claim', 'reward_id': 'community_600', 'request_id': 'second-claim-request'},
-        )
-    ).status_code == 409
-
-
-@pytest.mark.asyncio
-async def test_personal_decorations_votes_privacy_and_real_preview_separation(env):
-    path = await preview(env)
-    await env.client.patch(
-        path, json={'date': '2026-12-15T12:00:00+03:00', 'subscription': 'active', 'balance_delta': 500}
-    )
-    await action(env, path, {'action': 'place', 'threshold': 100, 'decoration': 'star', 'slot': '3'})
-    assert (
-        await env.client.post(
-            path + '/actions', json={'action': 'place', 'threshold': 100, 'decoration': 'gift', 'slot': '4'}
-        )
-    ).status_code == 409
-    await action(env, path, {'action': 'vote', 'choice': 'orbit'})
-    assert (await env.client.post(path + '/actions', json={'action': 'vote', 'choice': 'data'})).status_code == 409
-    state = (await env.client.get(path)).json()
-    assert state['world']['vote']['counts'] == {'plaza': 0, 'data': 0, 'orbit': 1}
-    assert state['world']['decorations'][0]['name'] == ''
-    assert 'user_id' not in state['world']['decorations'][0]
-    async with env.sessions() as db:
-        assert await db.scalar(select(func.count()).select_from(models.SnowEventParticipant)) == 0
-        assert await db.scalar(select(func.count()).select_from(models.SnowEventEntitlement)) == 0
-        assert await db.scalar(select(func.count()).select_from(models.SnowEventWorld)) == 0
 
 
 async def tariffs(env):
@@ -353,31 +279,6 @@ async def test_real_six_hour_grant_and_audit_restoration(env, monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_full_december_economy_exact_720_and_unique_quazar_days(env, monkeypatch):
-    path = await preview(env, '2026-12-01')
-    for day in range(1, 32):
-        wall = datetime.fromisoformat(f'2026-12-{day:02}T12:00:00+03:00')
-
-        def set_clock(value):
-            monkeypatch.setattr(service, 'clock', lambda: value)
-
-        set_clock(wall)
-        response = await env.client.patch(path, json={'date': wall.isoformat(), 'subscription': 'active'})
-        assert response.status_code == 200
-        await action(env, path, {'action': 'visit'})
-        game = await action(env, path, {'action': 'start'})
-        await solve(env, path, game, wall, set_clock)
-    state = (await env.client.get(path)).json()
-    assert state['progress']['earned'] == 720
-    assert state['progress']['balance'] == 720
-    assert state['world']['total'] == 720
-    assert state['completed_days'] == 31 and state['quazar']['earned']
-    assert len(state['progress']['weeks']) == 4
-    assert [e['threshold'] for e in state['world']['events']] == [100, 200, 300, 400, 500, 600, 700]
-    assert all('completed_at' in value for value in state['progress']['days'].values())
-
-
-@pytest.mark.asyncio
 async def test_real_25_milestones_record_server_dates_and_no_bonus_feedback(env, monkeypatch):
     wall = datetime.fromisoformat('2026-12-15T12:00:00+03:00')
     monkeypatch.setattr(service, 'clock', lambda: wall)
@@ -441,39 +342,6 @@ async def test_upgrade_legacy_unpublished_rules_preserves_live_user_data(env, mo
     async with env.sessions() as db:
         assert (await db.get(models.SnowEventParticipant, 1)).earned == 5
         assert (await db.get(models.SnowEventConfig, 1)).data['version'] == 1
-
-
-@pytest.mark.asyncio
-async def test_two_real_users_share_one_counter_without_lost_visits(env, monkeypatch):
-    import asyncio
-
-    monkeypatch.setattr(service, 'clock', lambda: datetime.fromisoformat('2026-12-01T12:00:00+03:00'))
-    monkeypatch.setattr(
-        service,
-        'real_subscriptions',
-        AsyncMock(return_value=([{'id': 42, 'name': 'Тариф', 'daily': False, 'traffic': True}], True)),
-    )
-    async with env.sessions() as db:
-        db.add_all([models.User(id=1, status='active'), models.User(id=2, status='active')])
-        await db.commit()
-    responses = await asyncio.gather(
-        *(
-            env.client.post('/cabinet/snow-event/actions', json={'action': 'visit'}, headers={'X-Test-User': str(user)})
-            for user in [1, 2, 1, 2]
-        )
-    )
-    assert all(r.status_code in (200, 409) for r in responses)
-    for user in [1, 2]:
-        assert (
-            await env.client.post(
-                '/cabinet/snow-event/actions', json={'action': 'visit'}, headers={'X-Test-User': str(user)}
-            )
-        ).status_code == 200
-        state = (await env.client.get('/cabinet/snow-event', headers={'X-Test-User': str(user)})).json()
-        assert state['progress']['balance'] == 5
-    for user in [1, 2]:
-        state = (await env.client.get('/cabinet/snow-event', headers={'X-Test-User': str(user)})).json()
-        assert state['world']['total'] == state['global_earned'] == 10
 
 
 @pytest.mark.asyncio

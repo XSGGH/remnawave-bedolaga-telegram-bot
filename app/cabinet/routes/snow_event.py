@@ -6,7 +6,7 @@ from datetime import datetime
 from typing import Literal
 from uuid import uuid4
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Request
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import func, select
 
@@ -65,6 +65,10 @@ class Action(StrictBody):
 
 async def perform(ctx, body):
     result = None
+    if body.action in ('checkin', 'visit', 'start', 'hit', 'finish', 'place', 'vote'):
+        deny('replaced_activity', 'Откройте новую игру «Найди пару».', 410)
+    if body.reward_id.startswith('community_'):
+        deny('retired_reward', 'Эта награда относится к завершённой механике станции.', 410)
     if body.action in ('quazar_preview_quote', 'quazar_preview_switch'):
         from app.services.snow_quazar import preview_switch
 
@@ -106,7 +110,7 @@ async def get_event(user=Depends(get_current_cabinet_user), db=Depends(get_cabin
 
 @router.get('/snow-event/version')
 async def public_version():
-    return {'version': 2, 'event': 'snow-2026', 'starts_at': event_service.START}
+    return {'version': 3, 'event': 'snow-2026', 'starts_at': event_service.START}
 
 
 @router.post('/snow-event/actions')
@@ -185,6 +189,7 @@ async def preview_action(preview_id: str, body: Action, admin=Depends(admin_depe
 
 
 class PreviewUpdate(Scenario):
+    mosaic_count: int | None = Field(default=None, ge=0, le=224)
     reset: bool = False
     balance_delta: int = Field(default=0, ge=-10000, le=10000)
     global_earned: int | None = Field(default=None, ge=0, le=100000000)
@@ -240,6 +245,14 @@ async def update_preview(
         progress['balance'] = max(0, progress['earned'] - sum(r['cost'] for r in progress['receipts']))
         progress.pop('quazar', None)
         await ctx.unlock_quazar()
+    if body.mosaic_count is not None:
+        from app.services import snow_mosaic_context as mosaic_ctx, snow_mosaics as domain
+
+        _, world = mosaic_ctx.documents(ctx)
+        remaining = body.mosaic_count
+        for chapter in domain.MAIN:
+            world['counts'][chapter['id']] = min(domain.capacity(chapter), remaining)
+            remaining = max(0, remaining - domain.capacity(chapter))
     await ctx.save()
     return {'ok': True}
 
@@ -438,3 +451,211 @@ async def restore(body: Restore, admin=Depends(admin_dependency), db=Depends(get
     )
     await ctx.save()
     return {'ok': True, 'credited': amount}
+
+
+# Three Little Stories: the same transaction and owner checks in real and preview.
+from fastapi.responses import FileResponse
+
+from app.services import snow_mosaic_context as mosaics, snow_mosaics as mosaic_domain
+
+
+class MosaicMove(StrictBody):
+    action: Literal['start', 'flip']
+    attempt_id: str = Field(default='', max_length=36)
+    index: int = Field(default=0, ge=0, le=11)
+    request_id: str = Field(default='', max_length=64)
+
+
+async def mosaic_action(ctx, body):
+    try:
+        return {
+            'result': await mosaics.start(ctx)
+            if body.action == 'start'
+            else await mosaics.flip(ctx, body.attempt_id, body.index, body.request_id)
+        }
+    except mosaic_domain.MosaicError as error:
+        deny('mosaic_action', str(error))
+
+
+@router.post('/snow-event/mosaics/actions')
+async def mosaic_real_action(body: MosaicMove, user=Depends(get_current_cabinet_user), db=Depends(get_cabinet_db)):
+    return await mosaic_action(await context(db, user), body)
+
+
+@router.post('/admin/snow-event/previews/{preview_id}/mosaics/actions')
+async def mosaic_preview_action(
+    preview_id: str, body: MosaicMove, admin=Depends(admin_dependency), db=Depends(get_cabinet_db)
+):
+    return await mosaic_action(await context(db, admin, preview_id), body)
+
+
+async def mosaic_tile(ctx, mosaic_id, index):
+    try:
+        path = mosaics.tile_path(ctx, mosaic_id, index)
+    except mosaic_domain.MosaicError:
+        deny('tile_unavailable', 'Фрагмент ещё недоступен.', 404)
+    return FileResponse(
+        path,
+        media_type='image/webp',
+        headers={'Cache-Control': 'private, no-store', 'X-Content-Type-Options': 'nosniff'},
+    )
+
+
+@router.get('/snow-event/mosaics/{mosaic_id}/tiles/{index}')
+async def real_mosaic_tile(
+    mosaic_id: str, index: int, user=Depends(get_current_cabinet_user), db=Depends(get_cabinet_db)
+):
+    return await mosaic_tile(await context(db, user, create=False), mosaic_id, index)
+
+
+@router.get('/admin/snow-event/previews/{preview_id}/mosaics/{mosaic_id}/tiles/{index}')
+async def preview_mosaic_tile(
+    preview_id: str, mosaic_id: str, index: int, admin=Depends(admin_dependency), db=Depends(get_cabinet_db)
+):
+    return await mosaic_tile(await context(db, admin, preview_id), mosaic_id, index)
+
+
+class MosaicAdmin(StrictBody):
+    action: Literal['correct', 'bonus', 'reserve']
+    reason: str = Field(min_length=5, max_length=500)
+    mosaic_id: str = Field(default='', max_length=40)
+    delta: int = Field(default=0, ge=-10000, le=10000)
+    spec: dict = Field(default_factory=dict)
+
+
+@router.get('/admin/snow-event/mosaics')
+async def mosaic_admin_state(admin=Depends(admin_dependency), db=Depends(get_cabinet_db)):
+    ctx = await context(db, admin)
+    _, world = mosaics.documents(ctx)
+    data = mosaics.state(ctx)
+    entries = list(world['contributions'].values())
+    by_day = {d: sum(e['day'] == d for e in entries) for d in sorted({e['day'] for e in entries})}
+    from datetime import timedelta
+
+    day = datetime.fromisoformat(ctx.day).date()
+    span = min(7, max(0, (day - datetime(2026, 12, 1).date()).days + 1))
+    average = sum(by_day.get((day - timedelta(days=i)).isoformat(), 0) for i in range(span)) / span if span else 0
+    forecast = {}
+    cursor = day
+    for chapter in mosaic_domain.MAIN:
+        start = datetime.fromisoformat(chapter['start']).date()
+        cursor = max(cursor, start)
+        left = mosaic_domain.capacity(chapter) - world['counts'].get(chapter['id'], 0)
+        if average > 0:
+            from math import ceil
+
+            cursor += timedelta(days=max(0, ceil(left / average) - 1))
+            forecast[chapter['id']] = cursor.isoformat()
+            if left:
+                cursor += timedelta(days=1)
+        else:
+            forecast[chapter['id']] = None
+    data.update(
+        daily=by_day,
+        average_daily=average,
+        forecast=forecast,
+        audit=world['audit'][-100:],
+        catalog=mosaic_domain.catalog(world),
+    )
+    return data
+
+
+@router.post('/admin/snow-event/mosaics')
+async def mosaic_admin_action(body: MosaicAdmin, admin=Depends(admin_dependency), db=Depends(get_cabinet_db)):
+    ctx = await context(db, admin)
+    _, world = mosaics.documents(ctx)
+    if len(body.reason.strip()) < 5:
+        deny('reason_required', 'Опишите причину операции.', 422)
+    try:
+        if body.action == 'correct':
+            mosaic_domain.correct(world, body.mosaic_id, body.delta, ctx.day, admin.id, body.reason)
+        elif body.action == 'reserve':
+            mosaic_domain.apply_reserve(world, ctx.day, admin.id, body.reason)
+        else:
+            mosaic_domain.configure_bonus(world, body.spec, ctx.day, admin.id, body.reason)
+            # Never publish a goal without its prepared private artwork.
+            metadata = world.get('art', {}).get(body.spec['id'], {})
+            if body.spec.get('active') and (
+                metadata.get('columns') != body.spec['columns'] or metadata.get('rows') != body.spec['rows']
+            ):
+                deny('art_grid', 'Сетка исходника не соответствует параметрам истории.', 422)
+            if body.spec.get('active') and not all(
+                (mosaics.BONUS_ROOT / body.spec['id'] / f'{i}.webp').is_file()
+                for i in range(mosaic_domain.capacity(body.spec))
+            ):
+                deny('missing_art', 'Сначала подготовьте все художественные фрагменты.', 422)
+    except (mosaic_domain.MosaicError, KeyError, TypeError) as error:
+        deny('invalid_mosaic', str(error), 422)
+    await ctx.save()
+    return {'ok': True}
+
+
+@router.put('/admin/snow-event/mosaics/art/{mosaic_id}')
+async def upload_bonus_art(
+    mosaic_id: str,
+    request: Request,
+    columns: int = 6,
+    rows: int = 4,
+    reason: str = '',
+    admin=Depends(admin_dependency),
+    db=Depends(get_cabinet_db),
+):
+    import io
+    import re
+
+    from PIL import Image, ImageOps, UnidentifiedImageError
+
+    if not re.fullmatch(r'[a-z0-9-]{1,40}', mosaic_id) or mosaic_id in {m['id'] for m in mosaic_domain.MAIN}:
+        deny('invalid_art_id', 'Неверный идентификатор дополнительной истории.', 422)
+    if columns < 1 or rows < 1 or columns * rows not in (24, 32, 40) or len(reason.strip()) < 5:
+        deny('invalid_art_grid', 'Нужны сетка 24/32/40 и причина.', 422)
+    ctx = await context(db, admin)
+    _, world = mosaics.documents(ctx)
+    previous = next((m for m in world['bonuses'] if m['id'] == mosaic_id), None)
+    if previous and (previous['active'] or world['counts'].get(mosaic_id, 0)):
+        deny('published_art', 'Опубликованный художественный исходник неизменяем.', 409)
+    content = await request.body()
+    if len(content) > 12 * 1024 * 1024:
+        deny('art_too_large', 'Максимум 12 МБ.', 413)
+    try:
+        image = Image.open(io.BytesIO(content))
+        if image.width * image.height > 16000000 or image.width < columns * 24 or image.height < rows * 24:
+            deny('art_size', 'Изображение слишком маленькое или больше 16 мегапикселей.', 422)
+        image = ImageOps.exif_transpose(image).convert('RGB')
+    except (UnidentifiedImageError, OSError, Image.DecompressionBombError):
+        deny('invalid_art', 'Не удалось прочитать изображение.', 422)
+    folder = mosaics.BONUS_ROOT / mosaic_id
+    folder.mkdir(parents=True, exist_ok=True)
+    # Files remain private and unreachable until the audited bonus is published.
+    for i in range(columns * rows):
+        x, y = i % columns, i // columns
+        tile = image.crop(
+            (
+                round(x * image.width / columns),
+                round(y * image.height / rows),
+                round((x + 1) * image.width / columns),
+                round((y + 1) * image.height / rows),
+            )
+        )
+        temporary = folder / f'{i}.webp.tmp'
+        tile.save(temporary, format='WEBP', quality=94)
+        temporary.replace(folder / f'{i}.webp')
+    world.setdefault('art', {})[mosaic_id] = {
+        'width': image.width,
+        'height': image.height,
+        'columns': columns,
+        'rows': rows,
+    }
+    world['audit'].append(
+        {
+            'action': 'art',
+            'admin': str(admin.id),
+            'day': ctx.day,
+            'mosaic': mosaic_id,
+            'reason': reason,
+            'columns': columns,
+            'rows': rows,
+        }
+    )
+    await ctx.save()
+    return {'ok': True, 'tiles': columns * rows}

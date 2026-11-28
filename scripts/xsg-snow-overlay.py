@@ -15,6 +15,8 @@ from pathlib import Path
 FILES = (
     'app/database/snow_event_models.py',
     'app/services/snow_event.py',
+    'app/services/snow_mosaics.py',
+    'app/services/snow_mosaic_context.py',
     'app/services/snow_world.py',
     'app/services/snow_world_actions.py',
     'app/services/snow_games.py',
@@ -77,10 +79,17 @@ def apply(source, target):
         changes[name] = content
     for content in changes.values():
         ast.parse(content)
+    for folder, count in (('meeting', 72), ('home', 72), ('family', 80)):
+        for index in range(count):
+            name = f'resources/snow-mosaics/{folder}/{index}.webp'
+            changes[name] = (source / name).read_bytes()
     for name, content in changes.items():
         file = target / name
         file.parent.mkdir(parents=True, exist_ok=True)
-        file.write_text(content, encoding='utf-8')
+        if isinstance(content, bytes):
+            file.write_bytes(content)
+        else:
+            file.write_text(content, encoding='utf-8')
     return tuple(changes)
 
 
