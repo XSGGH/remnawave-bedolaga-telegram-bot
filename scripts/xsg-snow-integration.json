@@ -56,5 +56,22 @@
       "new": "        )\n\n    current_tariff = await get_tariff_by_id(db, subscription.tariff_id)\n    new_tariff = await get_tariff_by_id(db, request.tariff_id, user_id=user.id)\n\n    if not new_tariff or not new_tariff.is_active:\n        raise HTTPException(\n",
       "count": 2
     }
+  ],
+  "app/cabinet/routes/notifications.py": [
+    {
+      "old": "    promo_offers_enabled: bool = True\n",
+      "new": "    promo_offers_enabled: bool = True\n    snow_game_reminders_enabled: bool = True\n",
+      "count": 1
+    },
+    {
+      "old": "    promo_offers_enabled: bool | None = None\n",
+      "new": "    promo_offers_enabled: bool | None = None\n    snow_game_reminders_enabled: bool | None = None\n",
+      "count": 1
+    },
+    {
+      "old": "        'promo_offers_enabled': settings_data.get('promo_offers_enabled', True),\n",
+      "new": "        'promo_offers_enabled': settings_data.get('promo_offers_enabled', True),\n        'snow_game_reminders_enabled': settings_data.get('snow_game_reminders_enabled', True),\n",
+      "count": 1
+    }
   ]
 }

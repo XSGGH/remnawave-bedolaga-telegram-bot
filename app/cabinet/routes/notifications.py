@@ -32,6 +32,7 @@ class NotificationSettingsResponse(BaseModel):
     balance_low_threshold: int = 100  # kopeks
     news_enabled: bool = True
     promo_offers_enabled: bool = True
+    snow_game_reminders_enabled: bool = True
 
 
 class NotificationSettingsUpdate(BaseModel):
@@ -45,6 +46,7 @@ class NotificationSettingsUpdate(BaseModel):
     balance_low_threshold: int | None = Field(None, ge=0)
     news_enabled: bool | None = None
     promo_offers_enabled: bool | None = None
+    snow_game_reminders_enabled: bool | None = None
 
 
 # ============ Helpers ============
@@ -64,6 +66,7 @@ def _get_notification_settings(user: User) -> dict[str, Any]:
         'balance_low_threshold': settings_data.get('balance_low_threshold', 100),
         'news_enabled': settings_data.get('news_enabled', True),
         'promo_offers_enabled': settings_data.get('promo_offers_enabled', True),
+        'snow_game_reminders_enabled': settings_data.get('snow_game_reminders_enabled', True),
     }
 
 

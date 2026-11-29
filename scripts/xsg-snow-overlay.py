@@ -23,6 +23,8 @@ FILES = (
     'app/services/snow_games.py',
     'app/services/snow_quazar.py',
     'app/services/snow_event_rewards.py',
+    'app/services/snow_reminders.py',
+    'app/services/snow_reminder_texts.py',
     'app/cabinet/routes/snow_event.py',
     'scripts/xsg-snow-schema.py',
 )

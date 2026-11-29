@@ -42,6 +42,15 @@ class SnowEventDelivery(Base):
     delivered = Column(Boolean, nullable=False, default=False, index=True)
 
 
+class SnowEventReminder(Base):
+    """A durable at-most-once send reservation, including uncertain outcomes."""
+    __tablename__ = 'snow_event_reminders'
+    id = Column(String(80), primary_key=True)
+    user_id = Column(Integer, ForeignKey('users.id', ondelete='CASCADE'), nullable=False, index=True)
+    day = Column(String(10), nullable=False)
+    status = Column(String(20), nullable=False, default='reserved')
+
+
 class SnowEventWorld(Base):
     __tablename__ = 'snow_event_world'
     id = Column(Integer, primary_key=True)

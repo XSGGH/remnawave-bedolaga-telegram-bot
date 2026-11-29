@@ -108,6 +108,13 @@ async def _run():
 
     while True:
         try:
+            from app.services.snow_reminders import run_pass
+            from app.services.monitoring_service import monitoring_service
+            if monitoring_service.bot:
+                await run_pass(AsyncSessionLocal, monitoring_service.bot)
+        except Exception:
+            logger.exception('Winter reminder iteration failed')
+        try:
             await deliver_pending(AsyncSessionLocal)
         except Exception:
             logger.exception('Winter delivery worker iteration failed')

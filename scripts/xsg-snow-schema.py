@@ -29,6 +29,7 @@ async def main(check_only):
     )
     from app.services.grace_access_echo import _plan, undo_grace_overlay_echo
     from app.services.subscription_service import SubscriptionService
+    from app.database.snow_event_models import SnowEventReminder
 
     required = ('is_daily_tariff', 'is_daily_paused', 'purchased_traffic_gb', 'traffic_reset_at', 'add_traffic')
     if not all(hasattr(Subscription, name) for name in required):
@@ -53,6 +54,7 @@ async def main(check_only):
             SnowEventAudit,
         )
     ]
+    tables.append(SnowEventReminder.__table__)
     async with engine.begin() as connection:
         await connection.execute(text('SELECT 1'))
         if not check_only:
