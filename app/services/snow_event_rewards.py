@@ -13,6 +13,7 @@ from app.database.models import SnowEventDelivery
 
 logger = logging.getLogger(__name__)
 _worker = None
+_reminder_worker = None
 
 
 async def grant_reward(db, user_id, subscription_id, reward, receipt_id, now):
@@ -108,26 +109,37 @@ async def _run():
 
     while True:
         try:
-            from app.services.snow_reminders import run_pass
-            from app.services.monitoring_service import monitoring_service
-            if monitoring_service.bot:
-                await run_pass(AsyncSessionLocal, monitoring_service.bot)
-        except Exception:
-            logger.exception('Winter reminder iteration failed')
-        try:
             await deliver_pending(AsyncSessionLocal)
         except Exception:
             logger.exception('Winter delivery worker iteration failed')
         await asyncio.sleep(30)
 
 
+async def _run_reminders():
+    from app.database.database import AsyncSessionLocal
+    from app.services.snow_reminders import run_pass
+    from app.services.monitoring_service import monitoring_service
+
+    while True:
+        try:
+            if monitoring_service.bot:
+                await run_pass(AsyncSessionLocal, monitoring_service.bot)
+        except Exception:
+            logger.exception('Winter reminder iteration failed')
+        await asyncio.sleep(30)
+
+
 async def start_worker():
-    global _worker
+    global _worker, _reminder_worker
     _worker = asyncio.create_task(_run(), name='snow-event-delivery')
+    _reminder_worker = asyncio.create_task(_run_reminders(), name='snow-game-reminders')
 
 
 async def stop_worker():
-    if _worker:
-        _worker.cancel()
-        with suppress(asyncio.CancelledError):
-            await _worker
+    for task in (_worker, _reminder_worker):
+        if task:
+            task.cancel()
+    for task in (_worker, _reminder_worker):
+        if task:
+            with suppress(asyncio.CancelledError):
+                await task
